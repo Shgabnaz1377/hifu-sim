@@ -26,7 +26,7 @@ power into a temperature rise and a CEM43 thermal dose.
 * **Performance:** fully vectorised NumPy kernel with no temporaries in the hot loop, plus an
   optional multithreaded Numba kernel. If Numba is not installed, the code falls back to
   NumPy with a warning.
-* **Validation:** 195 pytest tests compare the solver with closed-form results: phase speed,
+* **Validation:** 200 pytest tests compare the solver with closed-form results: phase speed,
   absorption, reflection, cylindrical and spherical spreading, focal gain, focal width,
   O'Neil's bowl solution, the Rayleigh integral, the Fubini solution for harmonics, energy
   balance, PML energy decay, the CFL bound, Pennes and CEM43. The suite runs in 40 to 60 s.
@@ -211,6 +211,25 @@ temperature rises from 73.0 to 91.4 °C, the lesion widens from 2.6 to 3.4 mm (a
 and the focal pressure drops by 2 % behind the coagulated tissue. With F = 1 the coupled
 run reproduces the plain run exactly. Runs warn when the peak temperature reaches 100 °C,
 because boiling is not modelled.
+
+Heated tissue also changes its sound speed, which bends the beam (thermal lensing).
+`thermal.thermal_lensing: true`, again with `thermal.feedback_interval`, sets the sound
+speed from the current temperature at every acoustic update:
+
+* water follows the Marczak (1997) fit for pure water (0–95 °C),
+* `soft_tissue` rises by 11/13 ≈ 0.85 m/s per K, the slope of rabbit and beef liver
+  measured from 37 to 50 °C by Ghoshal et al. (2011); outside that range it keeps the
+  value at the nearer end, because the measured trend flattens and reverses above about
+  60 °C,
+* `fat` and `bone` keep their sound speed, because I found no single coefficient to cite
+  (fat is known to slow down as it warms, Bamber & Hill 1979). Give your own with
+  `thermal.sound_speed_slopes: {fat: -2.0}` (m/s per K, applied linearly; it also
+  overrides the built-in data for water or soft tissue).
+
+For `tissue_layer.yaml` heated for 8 s with Δt = 1 s (7 updates), the sound speed at the
+focus rises by up to 11 m/s, the focal pressure falls by 1.8 % and the peak temperature by
+0.5 K (73.0 to 72.5 °C). With no heating the coupled run matches the plain run. The heated
+map is saved as `sound_speed_heated` in the `.npz` file.
 
 ## Numerical method
 
@@ -532,11 +551,12 @@ This is a teaching and research-prototype code, **not** a treatment-planning too
 * **Finite differences.** The fourth-order stencil is accurate to about 0.1 % at 6 to 8 points
   per wavelength, but time stepping stays second order, and material interfaces are still
   staircased to the grid (a curved bone surface is a staircase of cells).
-* **Thermal model.** Properties do not depend on temperature. Perfusion shutdown and a
-  higher attenuation of coagulated tissue are optional on/off switches at a dose
-  threshold. There is no boiling or cavitation, and the sound speed does not change with
-  temperature (no thermal lensing). The outer boundary is held at the initial
-  temperature, and the explicit time step is limited by diffusion.
+* **Thermal model.** Perfusion shutdown and a higher attenuation of coagulated tissue are
+  optional on/off switches at a dose threshold. There is no boiling or cavitation.
+  Thermal lensing is optional and uses measured slopes only for water and soft tissue;
+  attenuation, density and the thermal properties do not follow the temperature, apart
+  from the coagulation switch. The outer boundary is held at the initial temperature,
+  and the explicit time step is limited by diffusion.
 * Material values are representative and rounded (see `MATERIALS` in `medium.py`), not
   patient-specific.
 
@@ -565,6 +585,12 @@ This is a teaching and research-prototype code, **not** a treatment-planning too
 * C. A. Damianou, N. T. Sanghvi, F. J. Fry, R. Maass-Moreno, "Dependence of ultrasonic
   attenuation and absorption in dog soft tissues on temperature and thermal dose,"
   *J. Acoust. Soc. Am.* 102(1), 628–634 (1997).
+* J. C. Bamber, C. R. Hill, "Ultrasonic attenuation and propagation speed in mammalian
+  tissues as a function of temperature," *Ultrasound Med. Biol.* 5(2), 149–157 (1979).
+* G. Ghoshal, A. C. Luchies, J. P. Blue, M. L. Oelze, "Temperature dependent ultrasonic
+  characterization of biological media," *J. Acoust. Soc. Am.* 130(4), 2203–2211 (2011).
+* W. Marczak, "Water as a standard in the measurements of speed of sound in liquids,"
+  *J. Acoust. Soc. Am.* 102(5), 2776–2779 (1997).
 * S. A. Sapareto, W. C. Dewey, "Thermal dose determination in cancer therapy,"
   *Int. J. Radiat. Oncol. Biol. Phys.* 10(6), 787–800 (1984).
 * G. ter Haar, C. Coussios, "High intensity focused ultrasound: Physical principles and

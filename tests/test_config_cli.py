@@ -267,3 +267,48 @@ def test_boiling_warning(tmp_path):
     d["thermal"]["heating_time"] = 3.0
     with pytest.warns(RuntimeWarning, match="boil"):
         run(RunConfig.from_dict(d), tmp_path, plots=False)
+
+
+def test_thermal_lensing_without_heating_changes_nothing(tmp_path):
+    from hifu_sim.config import run
+
+    d = json.loads(json.dumps(TINY))
+    d["source"]["amplitude"] = 1.0  # 1 Pa: no measurable heating
+    d["thermal"].update(heating_time=1.0, feedback_interval=0.25)
+    plain = run(RunConfig.from_dict(d), tmp_path / "a", plots=False)
+    d["thermal"]["thermal_lensing"] = True
+    lens = run(RunConfig.from_dict(d), tmp_path / "b", plots=False)
+    assert lens.metrics["feedback_updates"] >= 1
+    assert lens.metrics["sound_speed_change_max_m_s"] < 1e-6
+    np.testing.assert_allclose(lens.thermal.temperature_max, plain.thermal.temperature_max,
+                               rtol=1e-9, atol=1e-12)
+
+
+def test_thermal_lensing_follows_the_temperature(tmp_path):
+    from hifu_sim.config import run
+    from hifu_sim.medium import sound_speed_at_temperature
+
+    lens = run(_hot(feedback_interval=0.5, thermal_lensing=True), tmp_path, plots=False)
+    data = np.load(tmp_path / f"{lens.config.name}.npz")
+    heated = data["sound_speed_heated"]
+    base = lens.setup.medium.sound_speed
+    change = heated - base
+    assert lens.metrics["sound_speed_change_max_m_s"] == pytest.approx(np.max(np.abs(change)))
+    # heating only raises the speed of water and soft tissue below ~74 degC
+    assert np.min(change) >= -1e-12
+    assert np.max(change) > 0.5
+    # the change is bounded by the hottest temperature reached
+    tmax = float(np.max(lens.thermal.temperature_max))
+    bound = sound_speed_at_temperature(lens.setup.medium, tmax, 37.0) - base
+    assert np.all(change <= bound + 1e-9)
+
+
+def test_thermal_lensing_config_errors():
+    with pytest.raises(ValueError, match=r"thermal_lensing needs thermal\.feedback_interval"):
+        _hot(thermal_lensing=True)
+    with pytest.raises(ValueError, match=r"needs thermal\.thermal_lensing"):
+        _hot(feedback_interval=0.5, sound_speed_slopes={"fat": -2.0})
+    with pytest.raises(ValueError, match="unknown materials"):
+        _hot(feedback_interval=0.5, thermal_lensing=True, sound_speed_slopes={"liver": 1.0})
+    cfg = _hot(feedback_interval=0.5, thermal_lensing=True, sound_speed_slopes={"fat": -2})
+    assert cfg.thermal.sound_speed_slopes == {"fat": -2.0}

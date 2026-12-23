@@ -69,6 +69,66 @@ MATERIALS: dict[str, Material] = {
 }
 
 
+#: Marczak (1997) fit of the sound speed of pure water [m/s] against temperature [degC],
+#: valid 0-95 degC at atmospheric pressure; coefficients of T**0 ... T**5.
+MARCZAK_COEFFICIENTS = (
+    1.402385e3, 5.038813, -5.799136e-2, 3.287156e-4, -1.398845e-6, 2.787860e-9,
+)
+
+#: Measured sound-speed slopes of tissue against temperature:
+#: material -> (slope [m/s/K], lowest and highest temperature [degC] of the data).
+#: soft_tissue: rabbit and beef liver, 1571 -> 1582 m/s from 37 to 50 degC
+#: (Ghoshal et al., J. Acoust. Soc. Am. 130, 2203, 2011).
+SOUND_SPEED_SLOPES: dict[str, tuple[float, float, float]] = {
+    "soft_tissue": (11.0 / 13.0, 37.0, 50.0),
+}
+
+
+def water_sound_speed(temperature: FloatArray | float) -> FloatArray:
+    """Sound speed of pure water [m/s] at ``temperature`` [degC] (Marczak, 1997).
+
+    Temperatures outside the fit's 0-95 degC range are clipped to it.
+    """
+    t = np.clip(np.asarray(temperature, dtype=np.float64), 0.0, 95.0)
+    return np.asarray(np.polynomial.polynomial.polyval(t, MARCZAK_COEFFICIENTS), dtype=np.float64)
+
+
+def sound_speed_at_temperature(
+    medium: Medium,
+    temperature: FloatArray | float,
+    reference_temperature: float,
+    slopes: Mapping[str, float] | None = None,
+) -> FloatArray:
+    """Sound-speed map of ``medium`` once heated from ``reference_temperature``.
+
+    ``medium.sound_speed`` is taken as the speed at ``reference_temperature``.
+
+    * water follows Marczak's fit (:func:`water_sound_speed`),
+    * materials in :data:`SOUND_SPEED_SLOPES` change linearly over the temperature range
+      of the measurements and keep the value at its ends outside it,
+    * ``slopes`` (material name -> m/s/K) replaces both for the materials it names and is
+      applied linearly at every temperature,
+    * every other material keeps its sound speed.
+    """
+    temp = np.broadcast_to(np.asarray(temperature, dtype=np.float64), medium.sound_speed.shape)
+    t_ref = float(reference_temperature)
+    out = medium.sound_speed.copy()
+    user = dict(slopes or {})
+    for index, name in enumerate(medium.material_names):
+        cells = medium.labels == index
+        if not np.any(cells):
+            continue
+        t = temp[cells]
+        if name in user:
+            out[cells] += user[name] * (t - t_ref)
+        elif name == "water":
+            out[cells] += water_sound_speed(t) - water_sound_speed(t_ref)
+        elif name in SOUND_SPEED_SLOPES:
+            slope, lo, hi = SOUND_SPEED_SLOPES[name]
+            out[cells] += slope * (np.clip(t, lo, hi) - np.clip(t_ref, lo, hi))
+    return out
+
+
 def get_material(name_or_material: str | Material) -> Material:
     if isinstance(name_or_material, Material):
         return name_or_material

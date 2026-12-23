@@ -15,7 +15,7 @@ import yaml
 
 from .analysis import focal_metrics, lesion_metrics
 from .grid import FloatArray, Grid
-from .medium import Medium, Region
+from .medium import MATERIALS, Medium, Region, sound_speed_at_temperature
 from .pml import PML
 from .solver import CWResult, Simulation
 from .source import ArcTransducer, BowlTransducer
@@ -103,6 +103,10 @@ class ThermalConfig:
     # attenuation multiplier for coagulated tissue (dose >= 240 CEM43); 1 = no change
     coagulation_absorption: float = 1.0
     feedback_interval: float | None = None  # [s] between acoustic updates while heating
+    # sound speed follows the temperature at each acoustic update (needs feedback_interval)
+    thermal_lensing: bool = False
+    # material -> sound-speed slope [m/s/K], replacing the built-in data for that material
+    sound_speed_slopes: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -185,7 +189,7 @@ class RunConfig:
             "thermal",
             {"enabled", "heating_time", "cooling_time", "initial_temperature", "duty_cycle",
              "pulse_period", "perfusion_shutdown", "coagulation_absorption",
-             "feedback_interval"},
+             "feedback_interval", "thermal_lensing", "sound_speed_slopes"},
         )
         thermal = ThermalConfig(
             enabled=bool(th.get("enabled", True)),
@@ -203,6 +207,10 @@ class RunConfig:
             feedback_interval=(
                 None if th.get("feedback_interval") is None else float(th["feedback_interval"])
             ),
+            thermal_lensing=bool(th.get("thermal_lensing", False)),
+            sound_speed_slopes={
+                str(k): float(v) for k, v in (th.get("sound_speed_slopes") or {}).items()
+            },
         )
         if not 0.0 <= thermal.duty_cycle <= 1.0:
             raise ValueError("thermal.duty_cycle must be between 0 and 1")
@@ -218,6 +226,15 @@ class RunConfig:
                                  "thermal.pulse_period yet")
         elif thermal.coagulation_absorption != 1.0:
             raise ValueError("thermal.coagulation_absorption needs thermal.feedback_interval")
+        elif thermal.thermal_lensing:
+            raise ValueError("thermal.thermal_lensing needs thermal.feedback_interval")
+        if thermal.sound_speed_slopes:
+            if not thermal.thermal_lensing:
+                raise ValueError("thermal.sound_speed_slopes needs thermal.thermal_lensing")
+            unknown_mats = set(thermal.sound_speed_slopes) - set(MATERIALS)
+            if unknown_mats:
+                raise ValueError(f"thermal.sound_speed_slopes: unknown materials "
+                                 f"{sorted(unknown_mats)}")
         return cls(
             name=str(d.get("name", "run")),
             description=str(d.get("description", "")),
@@ -443,6 +460,7 @@ def run_thermal_feedback(
     acoustic: CWResult,
     heat_source: FloatArray,
     progress: Callable[[int, int], None] | None = None,
+    info: dict[str, Any] | None = None,
 ) -> tuple[ThermalResult, CWResult, int]:
     """Bioheat step that re-computes the acoustic field as the tissue coagulates.
 
@@ -452,6 +470,11 @@ def run_thermal_feedback(
     heat source are recomputed before heating continues from the current temperature
     and dose. Returns the thermal result, the last acoustic result and the number of
     acoustic updates. With a factor of 1 the result equals :func:`run_thermal`'s.
+
+    With ``thermal.thermal_lensing`` every update also sets the sound speed from the
+    current temperature (:func:`~hifu_sim.medium.sound_speed_at_temperature`). If ``info``
+    is given, it receives ``sound_speed`` (the last map used) and
+    ``sound_speed_change_max`` (the largest change from the unheated map, m/s).
     """
     th = config.thermal
     assert th.feedback_interval is not None
@@ -474,6 +497,8 @@ def run_thermal_feedback(
     times: list[FloatArray] = [np.zeros(1)]
     trace: list[FloatArray] = [np.array([th.initial_temperature])]
     q, current, updates, t_off = heat_source, acoustic, 0, 0.0
+    speed_change = np.zeros(setup.grid.shape)
+    last_speed = setup.medium.sound_speed
 
     def interior(qq: FloatArray) -> FloatArray:
         out = np.zeros_like(qq)
@@ -498,11 +523,22 @@ def run_thermal_feedback(
         advance(interior(q), int(bounds[k + 1] - bounds[k]), 0.0)
         assert dose is not None
         now = dose >= CEM43_THRESHOLD
-        if k < n_parts - 1 and th.coagulation_absorption != 1.0 and np.any(now != coagulated):
-            coagulated = now
+        coag_changed = th.coagulation_absorption != 1.0 and bool(np.any(now != coagulated))
+        if k < n_parts - 1 and (coag_changed or th.thermal_lensing):
+            coagulated = now if th.coagulation_absorption != 1.0 else coagulated
             medium = dataclasses.replace(
                 setup.medium, alpha=np.where(coagulated, th.coagulation_absorption, 1.0) * alpha0
             )
+            if th.thermal_lensing:
+                medium = dataclasses.replace(
+                    medium,
+                    sound_speed=sound_speed_at_temperature(
+                        setup.medium, temp, th.initial_temperature, th.sound_speed_slopes
+                    ),
+                )
+                last_speed = medium.sound_speed
+                change = np.abs(last_speed - setup.medium.sound_speed)
+                speed_change = np.maximum(speed_change, change)
             sim = _simulation(config, setup.grid, medium, setup.pml, setup.simulation.backend)
             sim.add_source(setup.transducer.to_source(setup.grid, setup.c0))
             current = sim.run_cw(
@@ -529,6 +565,9 @@ def run_thermal_feedback(
         heating_time=th.heating_time,
         duty_cycle=th.duty_cycle,
     )
+    if info is not None:
+        info["sound_speed"] = last_speed
+        info["sound_speed_change_max"] = float(np.max(speed_change))
     return result, current, updates
 
 
@@ -551,12 +590,17 @@ def run(
 
     do_thermal = config.thermal.enabled if thermal is None else thermal
     thermal_result: ThermalResult | None = None
+    lensed_speed: FloatArray | None = None
     q = heat_sources[0]
     if do_thermal:
         if config.thermal.feedback_interval is not None:
+            info: dict[str, Any] = {}
             thermal_result, final_acoustic, updates = run_thermal_feedback(
-                config, setup, acoustic, heat_sources[0], progress
+                config, setup, acoustic, heat_sources[0], progress, info
             )
+            if config.thermal.thermal_lensing:
+                metrics["sound_speed_change_max_m_s"] = info["sound_speed_change_max"]
+                lensed_speed = info["sound_speed"]
             metrics["feedback_updates"] = float(updates)
             metrics["final_peak_amplitude_Pa"] = float(
                 np.max(final_acoustic.amplitude[final_acoustic.interior])
@@ -597,6 +641,8 @@ def run(
     }
     if acoustic.harmonics is not None:
         arrays["harmonic_amplitudes"] = acoustic.harmonics
+    if lensed_speed is not None:
+        arrays["sound_speed_heated"] = lensed_speed
     if scan_sources:
         arrays["scan_offsets"] = np.array(setup.scan)
         arrays["scan_heat_sources"] = np.stack(scan_sources)
