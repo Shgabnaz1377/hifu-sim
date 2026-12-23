@@ -89,3 +89,45 @@ def test_source_outside_grid_or_in_pml_rejected():
 def test_invalid_transducer():
     with pytest.raises(ValueError):
         ArcTransducer(1e6, radius=0.03, aperture_deg=190, focus=(0, 0))
+
+
+def test_water_sound_speed_matches_marczak_reference_values():
+    from hifu_sim.medium import water_sound_speed
+
+    # Marczak (1997) fit; Del Grosso & Mader (1972) give 1482.34 m/s at 20 degC
+    assert float(water_sound_speed(20.0)) == pytest.approx(1482.34, abs=0.1)
+    assert float(water_sound_speed(0.0)) == pytest.approx(1402.385)
+    # pure water is fastest near 74 degC
+    t = np.linspace(0.0, 95.0, 9501)
+    assert t[np.argmax(water_sound_speed(t))] == pytest.approx(74.0, abs=1.0)
+    # clipped to the fit's range
+    assert float(water_sound_speed(120.0)) == float(water_sound_speed(95.0))
+
+
+def test_sound_speed_at_temperature_per_material():
+    from hifu_sim.medium import SOUND_SPEED_SLOPES, sound_speed_at_temperature, water_sound_speed
+
+    g = Grid.from_size(0.004, 0.002, 1e-3)
+    regions = [
+        Region("layer", "soft_tissue", x_min=0.001, x_max=0.002),
+        Region("layer", "fat", x_min=0.002, x_max=0.003),
+    ]
+    m = Medium.from_regions(g, "water", regions, 1e6)
+    water, tissue, fat = (m.labels == m.material_names.index(n) for n in
+                          ("water", "soft_tissue", "fat"))
+    slope, _lo, hi = SOUND_SPEED_SLOPES["soft_tissue"]
+
+    c = sound_speed_at_temperature(m, 45.0, 37.0)
+    np.testing.assert_allclose(c[water], 1500.0 + water_sound_speed(45.0) - water_sound_speed(37.0))
+    np.testing.assert_allclose(c[tissue], 1540.0 + slope * 8.0)
+    np.testing.assert_allclose(c[fat], 1450.0)  # no built-in data: unchanged
+    # beyond the measured range the tissue keeps its value at the end of it
+    hot = sound_speed_at_temperature(m, 70.0, 37.0)
+    np.testing.assert_allclose(hot[tissue], 1540.0 + slope * (hi - 37.0))
+    # user slopes replace the built-in data and apply at every temperature
+    user = sound_speed_at_temperature(m, 70.0, 37.0, {"fat": -2.0, "soft_tissue": 1.0})
+    np.testing.assert_allclose(user[fat], 1450.0 - 66.0)
+    np.testing.assert_allclose(user[tissue], 1540.0 + 33.0)
+    # a temperature map works cell by cell
+    temp = np.full(g.shape, 37.0)
+    np.testing.assert_allclose(sound_speed_at_temperature(m, temp, 37.0), m.sound_speed)

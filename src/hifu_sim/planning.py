@@ -116,6 +116,9 @@ def plan(
     if config.thermal.coagulation_absorption != 1.0:
         raise ValueError("planning re-uses one acoustic field, so it cannot follow "
                          "thermal.coagulation_absorption; set it to 1")
+    if config.thermal.thermal_lensing:
+        raise ValueError("planning re-uses one acoustic field, so it cannot follow "
+                         "thermal.thermal_lensing; turn it off")
     if value <= 0.0:
         raise ValueError("the target value must be positive")
     t0 = config.thermal.initial_temperature

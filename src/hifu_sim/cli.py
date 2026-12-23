@@ -70,6 +70,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if "feedback_updates" in m:
         print(f"  coagulation feedback: {int(m['feedback_updates'])} acoustic updates, final "
               f"peak |p| {m['final_peak_amplitude_Pa'] / 1e6:.3f} MPa")
+    if "sound_speed_change_max_m_s" in m:
+        print(f"  thermal lensing: sound speed changed by up to "
+              f"{m['sound_speed_change_max_m_s']:.2f} m/s")
     if "temperature_max_C" in m:
         print(f"  max temperature {m['temperature_max_C']:.2f} degC, "
               f"max CEM43 {m['cem43_max_min']:.3g} min")
