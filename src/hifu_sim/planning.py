@@ -113,6 +113,9 @@ def plan(
     if config.simulation.nonlinear:
         raise ValueError("planning needs linear acoustics: with nonlinear propagation the "
                          "heat does not scale with the amplitude squared")
+    if config.thermal.coagulation_absorption != 1.0:
+        raise ValueError("planning re-uses one acoustic field, so it cannot follow "
+                         "thermal.coagulation_absorption; set it to 1")
     if value <= 0.0:
         raise ValueError("the target value must be positive")
     t0 = config.thermal.initial_temperature

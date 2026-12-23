@@ -241,6 +241,15 @@ def test_coagulation_raises_absorption_and_heating(tmp_path):
     assert coag.metrics["lesion_area_m2"] >= plain.metrics["lesion_area_m2"]
 
 
+def test_cli_reports_feedback(tmp_path, capsys):
+    d = json.loads(json.dumps(TINY))
+    d["thermal"].update(feedback_interval=0.25, coagulation_absorption=2.0)
+    cfg_path = tmp_path / "fb.yaml"
+    cfg_path.write_text(yaml.safe_dump(d), encoding="utf-8")
+    assert main(["run", str(cfg_path), "-o", str(tmp_path / "out"), "-q", "--no-plots"]) == 0
+    assert "coagulation feedback: 0 acoustic updates" in capsys.readouterr().out
+
+
 def test_feedback_config_errors():
     with pytest.raises(ValueError, match=r"needs thermal\.feedback_interval"):
         _hot(coagulation_absorption=2.0)
