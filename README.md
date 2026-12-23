@@ -26,7 +26,7 @@ power into a temperature rise and a CEM43 thermal dose.
 * **Performance:** fully vectorised NumPy kernel with no temporaries in the hot loop, plus an
   optional multithreaded Numba kernel. If Numba is not installed, the code falls back to
   NumPy with a warning.
-* **Validation:** 175 pytest tests compare the solver with closed-form results: phase speed,
+* **Validation:** 179 pytest tests compare the solver with closed-form results: phase speed,
   absorption, reflection, cylindrical and spherical spreading, focal gain, focal width,
   O'Neil's bowl solution, the Rayleigh integral, the Fubini solution for harmonics, energy
   balance, PML energy decay, the CFL bound, Pennes and CEM43. The suite runs in 40 to 60 s.
@@ -194,6 +194,12 @@ scaled by the fraction of the step it was on, so the delivered energy is exact w
 not the pulses line up with the steps. Leaving `pulse_period` unset with `duty_cycle < 1`
 gives the time-averaged limit of fast pulsing.
 
+`thermal.perfusion_shutdown: 240` stops blood perfusion for good in each cell once its
+dose reaches 240 CEM43, a simple model of the vascular shutdown in coagulated tissue
+(off by default). `BioheatSolver.simulate_sequence([(q1, t1), (q2, t2), ...])` applies
+several heat sources in turn, for example the fields of a focus steered from point to
+point, or a pause (zero source) between sonications.
+
 ## Numerical method
 
 | Item | Choice |
@@ -252,6 +258,7 @@ on the grids used there.
 | Pennes, axisymmetric | 3D Gaussian hot spot: $\langle x^2 + r^2\rangle = 3(\sigma_0^2 + 2\kappa t)$, peak $\propto (\sigma_0/\sigma)^3$ | Both within 1 %; heat conserved to $10^{-3}$ |
 | Pulsed heating | Rise equals $Q\,t_\mathrm{on}/\rho C$ for pulses that do not line up with the steps; duty $D$ scales the rise by exactly $D$ | Exact to $10^{-9}$ |
 | CEM43 | 1 min at 43/44/46/42 °C gives 1/2/8/0.25 min | Exact |
+| Perfusion shutdown, sequences | After 240 CEM43 the cell heats at $Q/\rho C$; a sequence of sonications adds $\sum Q_k t_k/\rho C$ | Exact to $10^{-9}$; Numba = NumPy |
 | Energy balance (`test_power.py`) | Power in − power out through a closed box (`power_flux`, flux $\overline{p\,u}$) = absorbed $\int 2\alpha I\,dV$ | Within 0.8 % (bowl in tissue, axisymmetric) and 2 % (arc, planar); in water (`bowl_water.yaml`) the residual is 0.01 % of the radiated power |
 | Source power | $P = p_0^2 S/(2\rho c)$ | Disc just in front of the `bowl_water.yaml` bowl carries 0.995 $P$; 0.989 $P$ for a bowl 7 wavelengths across |
 | Kernels (`test_kernels.py`) | Naive = NumPy = Numba | Identical up to round-off on a random heterogeneous medium, both stencils, planar and axisymmetric, linear and nonlinear |
@@ -487,8 +494,8 @@ This is a teaching and research-prototype code, **not** a treatment-planning too
 * **Finite differences.** The fourth-order stencil is accurate to about 0.1 % at 6 to 8 points
   per wavelength, but time stepping stays second order, and material interfaces are still
   staircased to the grid (a curved bone surface is a staircase of cells).
-* **Thermal model.** Properties are constant (no temperature dependence, no perfusion
-  shutdown), the outer boundary is held at the initial temperature, and the explicit time
+* **Thermal model.** Properties are constant (no temperature dependence; perfusion
+  shutdown is an optional on/off switch at a dose threshold), the outer boundary is held at the initial temperature, and the explicit time
   step is limited by diffusion.
 * Material values are representative and rounded (see `MATERIALS` in `medium.py`), not
   patient-specific.

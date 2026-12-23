@@ -213,3 +213,71 @@ def test_numba_bioheat_matches_numpy(axisymmetric):
     for name in ("temperature_final", "temperature_max", "temperature_end_of_heating", "cem43"):
         np.testing.assert_allclose(getattr(b, name), getattr(a, name), rtol=1e-11, atol=1e-12)
     np.testing.assert_allclose(b.probe_temperature, a.probe_temperature, rtol=1e-12)
+
+
+def test_sonication_sequence_adds_up_and_matches_single():
+    grid, medium = _uniform_tissue()
+    solver = BioheatSolver(grid, medium)
+    q1, q2 = np.full(grid.shape, 2e5), np.zeros(grid.shape)
+    q2[5, 5] = 4e5
+    res = solver.simulate_sequence(
+        [(q1, 1.0), (np.zeros(grid.shape), 0.5), (q2, 0.7)], cooling_time=0.3, dt=0.2,
+        conduction=False,
+    )
+    rho_c = medium.density[0, 0] * medium.specific_heat[0, 0]
+    assert res.heating_time == pytest.approx(2.2)
+    assert res.times[-1] == pytest.approx(2.5, rel=1e-12)
+    assert np.all(np.diff(res.times) > 0)
+    assert res.probe_index == (5, 5)  # largest total heat: 2e5*1 + 4e5*0.7
+    assert res.temperature_final[5, 5] == pytest.approx(37.0 + (2e5 * 1.0 + 4e5 * 0.7) / rho_c)
+    assert res.temperature_final[0, 0] == pytest.approx(37.0 + 2e5 / rho_c)
+
+    one = solver.simulate(q1, heating_time=1.0, cooling_time=0.5)
+    seq = solver.simulate_sequence([(q1, 1.0)], cooling_time=0.5)
+    np.testing.assert_array_equal(one.temperature_final, seq.temperature_final)
+    np.testing.assert_array_equal(one.cem43, seq.cem43)
+
+
+def test_perfusion_shutdown_after_lethal_dose():
+    """Perfusion holds the temperature at Ta + Q/(w c_b); once the dose passes the
+    threshold the blood flow stops and the cell heats at Q/(rho C)."""
+    grid, medium = _uniform_tissue(perfusion=200.0)  # strong flow: tau = rho C / w ~ 5 s
+    w = 200.0 * BLOOD_SPECIFIC_HEAT
+    q = w * 19.0  # plateau at 56 degC, where 240 CEM43 takes under 2 s
+    solver = BioheatSolver(grid, medium)
+    kwargs = dict(heating_time=30.0, dt=0.01, conduction=False)
+    plain = solver.simulate(np.full(grid.shape, q), **kwargs)
+    shut = solver.simulate(np.full(grid.shape, q), perfusion_shutdown=240.0, **kwargs)
+    rho_c = medium.density[0, 0] * medium.specific_heat[0, 0]
+    plateau = 37.0 + 19.0 * (1.0 - math.exp(-w * 30.0 / rho_c))
+    assert plain.temperature_final[3, 3] == pytest.approx(plateau, rel=1e-3)
+    slope = np.diff(shut.probe_temperature[-11:]) / 0.01
+    np.testing.assert_allclose(slope, q / rho_c, rtol=1e-9)
+    assert shut.temperature_final[3, 3] > plain.temperature_final[3, 3] + 10.0
+
+
+@pytest.mark.skipif(not kernels.NUMBA_AVAILABLE, reason="numba not installed")
+def test_numba_sequence_with_shutdown_matches_numpy():
+    grid = Grid(30, 24, 2e-4, axisymmetric=True)
+    medium = Medium.homogeneous(grid, "soft_tissue")
+    xx, yy = grid.mesh()
+    q1 = 3e8 * np.exp(-((xx - grid.x[12]) ** 2 + yy**2) / (2 * (4 * grid.dx) ** 2))
+    q2 = 3e8 * np.exp(-((xx - grid.x[18]) ** 2 + yy**2) / (2 * (4 * grid.dx) ** 2))
+    runs = [
+        BioheatSolver(grid, medium, backend=b).simulate_sequence(
+            [(q1, 0.4), (q2, 0.4)], cooling_time=0.2, perfusion_shutdown=240.0
+        )
+        for b in ("numpy", "numba")
+    ]
+    assert runs[0].cem43.max() > 240.0
+    for name in ("temperature_final", "temperature_max", "cem43"):
+        np.testing.assert_allclose(getattr(runs[1], name), getattr(runs[0], name), rtol=1e-11)
+
+
+def test_sequence_validation():
+    grid, medium = _uniform_tissue()
+    solver = BioheatSolver(grid, medium)
+    with pytest.raises(ValueError, match="at least one"):
+        solver.simulate_sequence([])
+    with pytest.raises(ValueError, match="non-negative"):
+        solver.simulate_sequence([(np.zeros(grid.shape), -1.0)])
