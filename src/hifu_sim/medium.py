@@ -30,6 +30,12 @@ class Material:
     thermal_conductivity: float = 0.5  # W/(m K)
     specific_heat: float = 3600.0  # J/(kg K)
     perfusion: float = 0.0  # blood perfusion rate, kg/(m^3 s)
+    b_over_a: float = 5.0  # nonlinearity parameter B/A (used only by nonlinear runs)
+
+    @property
+    def nonlinearity(self) -> float:
+        """Coefficient of nonlinearity ``beta = 1 + B / (2 A)``."""
+        return 1.0 + 0.5 * self.b_over_a
 
     def alpha_np_per_m(self, frequency: float) -> float:
         """Amplitude attenuation coefficient at ``frequency`` [Np/m]."""
@@ -46,19 +52,19 @@ def db_cm_to_np_m(alpha_db_cm: float) -> float:
 MATERIALS: dict[str, Material] = {
     "water": Material(
         "water", 1500.0, 1000.0, 0.0022, 2.0,
-        thermal_conductivity=0.6, specific_heat=4180.0, perfusion=0.0,
+        thermal_conductivity=0.6, specific_heat=4180.0, perfusion=0.0, b_over_a=5.2,
     ),
     "soft_tissue": Material(
         "soft_tissue", 1540.0, 1050.0, 0.6, 1.1,
-        thermal_conductivity=0.52, specific_heat=3600.0, perfusion=0.5,
+        thermal_conductivity=0.52, specific_heat=3600.0, perfusion=0.5, b_over_a=6.6,
     ),
     "fat": Material(
         "fat", 1450.0, 920.0, 0.5, 1.0,
-        thermal_conductivity=0.21, specific_heat=2350.0, perfusion=0.3,
+        thermal_conductivity=0.21, specific_heat=2350.0, perfusion=0.3, b_over_a=9.9,
     ),
     "bone": Material(
         "bone", 2800.0, 1850.0, 8.0, 1.0,
-        thermal_conductivity=0.32, specific_heat=1300.0, perfusion=0.1,
+        thermal_conductivity=0.32, specific_heat=1300.0, perfusion=0.1, b_over_a=7.0,
     ),
 }
 
@@ -141,6 +147,7 @@ class Medium:
     perfusion: FloatArray
     labels: np.ndarray = field(repr=False)
     material_names: list[str] = field(default_factory=list)
+    nonlinearity: FloatArray | None = None  # beta = 1 + B/2A per cell (None: water-like 3.6)
 
     def __post_init__(self) -> None:
         shape = self.sound_speed.shape
@@ -151,6 +158,16 @@ class Medium:
             raise ValueError("sound speed and density must be positive everywhere")
         if np.any(self.alpha < 0):
             raise ValueError("attenuation must be non-negative")
+        if self.nonlinearity is None:
+            self.nonlinearity = np.full(shape, 1.0 + 0.5 * 5.2)
+        elif self.nonlinearity.shape != shape:
+            raise ValueError(f"nonlinearity has shape {self.nonlinearity.shape}, expected {shape}")
+
+    @property
+    def beta(self) -> FloatArray:
+        """Coefficient of nonlinearity ``1 + B/2A`` per cell."""
+        assert self.nonlinearity is not None
+        return self.nonlinearity
 
     @property
     def c_max(self) -> float:
@@ -177,8 +194,13 @@ class Medium:
         sound_speed: float,
         density: float,
         alpha: float = 0.0,
+        nonlinearity: float = 3.6,
     ) -> Medium:
-        """Uniform acoustic medium with attenuation ``alpha`` given directly in Np/m."""
+        """Uniform acoustic medium with attenuation ``alpha`` given directly in Np/m.
+
+        ``nonlinearity`` is ``beta = 1 + B/2A`` (3.6 for water); it matters only for
+        nonlinear simulations.
+        """
         full = np.full(grid.shape, 1.0)
         return cls(
             sound_speed=full * sound_speed,
@@ -189,6 +211,7 @@ class Medium:
             perfusion=full * 0.0,
             labels=np.zeros(grid.shape, dtype=np.int16),
             material_names=["custom"],
+            nonlinearity=full * nonlinearity,
         )
 
     @classmethod
@@ -222,4 +245,5 @@ class Medium:
             perfusion=table("perfusion"),
             labels=labels,
             material_names=[m.name for m in mats],
+            nonlinearity=np.array([m.nonlinearity for m in mats])[labels],
         )

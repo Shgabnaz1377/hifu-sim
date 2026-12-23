@@ -74,6 +74,8 @@ class SolverConfig:
     record_cycles: int = 4
     backend: str = "auto"
     t_end: float | None = None
+    nonlinear: bool = False
+    harmonics: int = 1
 
 
 @dataclass
@@ -137,12 +139,17 @@ class RunConfig:
             ramp_cycles=float(s.get("ramp_cycles", SourceConfig.ramp_cycles)),
         )
 
-        sim = _take(d, "simulation", {"cfl", "record_cycles", "backend", "t_end"})
+        sim = _take(
+            d, "simulation",
+            {"cfl", "record_cycles", "backend", "t_end", "nonlinear", "harmonics"},
+        )
         solver = SolverConfig(
             cfl=float(sim.get("cfl", SolverConfig.cfl)),
             record_cycles=int(sim.get("record_cycles", SolverConfig.record_cycles)),
             backend=str(sim.get("backend", SolverConfig.backend)),
             t_end=None if sim.get("t_end") is None else float(sim["t_end"]),
+            nonlinear=bool(sim.get("nonlinear", False)),
+            harmonics=int(sim.get("harmonics", 3 if sim.get("nonlinear") else 1)),
         )
 
         th = _take(d, "thermal", {"enabled", "heating_time", "cooling_time", "initial_temperature"})
@@ -215,6 +222,7 @@ def build(config: RunConfig, backend: str | None = None) -> Setup:
     sim = Simulation(
         grid, medium, f0, pml=pml, cfl=config.simulation.cfl,
         backend=backend or config.simulation.backend,
+        nonlinear=config.simulation.nonlinear,
     )
     i, j = np.unravel_index(transducer.to_source(grid, 1.0).indices, grid.shape)
     c0 = float(np.median(medium.sound_speed[i, j]))
@@ -247,6 +255,7 @@ def run(
     acoustic = setup.simulation.run_cw(
         t_end=config.simulation.t_end,
         record_periods=config.simulation.record_cycles,
+        harmonics=config.simulation.harmonics,
         ramp_cycles=config.source.ramp_cycles,
         progress=progress,
     )
@@ -286,7 +295,10 @@ def run(
         "heat_source": q,
         "pml_cells": np.array([setup.pml.nx_cells, setup.pml.ny_cells]),
         "axisymmetric": np.array(setup.grid.axisymmetric),
+        "nonlinear": np.array(config.simulation.nonlinear),
     }
+    if acoustic.harmonics is not None:
+        arrays["harmonic_amplitudes"] = acoustic.harmonics
     if thermal_result is not None:
         arrays.update(
             temperature_max=thermal_result.temperature_max,
