@@ -363,6 +363,11 @@ class Simulation:
         self.sources.append(source)
         self._source_scale.append(2.0 * c / self.grid.dx * response)
 
+    def clear_sources(self) -> None:
+        """Remove all sources (for example to re-aim a steered transducer)."""
+        self.sources.clear()
+        self._source_scale.clear()
+
     def reset(self) -> None:
         self.fields = Fields.zeros(self.grid.nx, self.grid.ny)
         self.n = 0

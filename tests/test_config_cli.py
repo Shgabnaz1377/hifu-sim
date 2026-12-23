@@ -144,3 +144,67 @@ def test_config_rejects_bad_pulsing(key, value, match):
     d["thermal"][key] = value
     with pytest.raises(ValueError, match=match):
         RunConfig.from_dict(d)
+
+
+def test_single_point_scan_equals_plain_run(tmp_path):
+    from hifu_sim.config import run
+
+    plain = run(RunConfig.from_dict(TINY), tmp_path / "plain", plots=False)
+    d = json.loads(json.dumps(TINY))
+    d["source"]["scan"] = [[0.0, 0.0]]
+    scanned = run(RunConfig.from_dict(d), tmp_path / "scan", plots=False)
+    assert plain.thermal is not None and scanned.thermal is not None
+    np.testing.assert_allclose(scanned.thermal.cem43, plain.thermal.cem43, rtol=1e-12)
+    np.testing.assert_allclose(scanned.acoustic.amplitude, plain.acoustic.amplitude, rtol=1e-12)
+
+
+def test_cli_scan_run(tmp_path, capsys):
+    d = json.loads(json.dumps(TINY))
+    d["source"]["n_elements"] = 24  # pitch below half a wavelength: no grating-lobe warning
+    d["source"]["scan"] = [[0.0, -0.001], [0.0, 0.0], [0.0, 0.001]]
+    cfg_path = tmp_path / "scan.yaml"
+    cfg_path.write_text(yaml.safe_dump(d), encoding="utf-8")
+    out = tmp_path / "out"
+    assert main(["run", str(cfg_path), "-o", str(out), "-q", "--no-plots"]) == 0
+    assert "scan: 3 focus positions" in capsys.readouterr().out
+    data = np.load(out / "tiny.npz")
+    assert data["scan_heat_sources"].shape == (3, *data["pressure_amplitude"].shape)
+    np.testing.assert_allclose(data["scan_offsets"], d["source"]["scan"])
+    q = data["scan_heat_sources"]
+    # mirror-image focus positions about the grid's centre line give mirrored fields
+    np.testing.assert_allclose(q[0], q[2][:, ::-1], rtol=1e-6, atol=1e-9 * q.max())
+    metrics = json.loads((out / "tiny_metrics.json").read_text())["metrics"]
+    assert metrics["scan_points"] == 3
+    assert metrics["scan0_peak_amplitude_Pa"] == pytest.approx(
+        metrics["scan2_peak_amplitude_Pa"], rel=1e-6
+    )
+
+
+def test_scan_config_errors():
+    d = json.loads(json.dumps(TINY))
+    d["source"]["scan"] = [[0.0, 0.001]]
+    d["source"]["steer"] = [0.0, 0.002]
+    with pytest.raises(ValueError, match=r"replaces source\.steer"):
+        RunConfig.from_dict(d)
+    bowl = {
+        "grid": {"geometry": "axisymmetric", "size": [0.034, 0.016], "spacing": 2e-4},
+        "pml": {"thickness": 12},
+        "source": {"frequency": 1e6, "radius": 0.025, "aperture_deg": 50, "n_elements": 8,
+                   "focus": [0.029, 0.0], "scan": [[0.001, 0.0005]]},
+        "simulation": {"backend": "numpy"},
+    }
+    with pytest.raises(ValueError, match="along the axis"):
+        build(RunConfig.from_dict(bowl))
+
+
+def test_config_round_trips_through_asdict():
+    """A RunConfig turned back into a dict (as scripts do) rebuilds the same config."""
+    from dataclasses import asdict
+
+    for path in sorted(CONFIG_DIR.glob("*.yaml")):
+        cfg = load_config(path)
+        again = RunConfig.from_dict(json.loads(json.dumps(asdict(cfg))))
+        def norm(c):
+            return json.loads(json.dumps(asdict(c)))
+
+        assert norm(again) == norm(cfg), path.stem

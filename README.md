@@ -26,7 +26,7 @@ power into a temperature rise and a CEM43 thermal dose.
 * **Performance:** fully vectorised NumPy kernel with no temporaries in the hot loop, plus an
   optional multithreaded Numba kernel. If Numba is not installed, the code falls back to
   NumPy with a warning.
-* **Validation:** 179 pytest tests compare the solver with closed-form results: phase speed,
+* **Validation:** 184 pytest tests compare the solver with closed-form results: phase speed,
   absorption, reflection, cylindrical and spherical spreading, focal gain, focal width,
   O'Neil's bowl solution, the Rayleigh integral, the Fubini solution for harmonics, energy
   balance, PML energy decay, the CFL bound, Pennes and CEM43. The suite runs in 40 to 60 s.
@@ -249,8 +249,8 @@ on the grids used there.
 | Steering | +3 mm lateral target | Peak within half a cell of the target; gain drops 1.2 % |
 | 3D point source (`test_axisymmetric.py`) | $\lvert p\rvert = k A\,\Delta r^2/(2r)$ (spherical spreading, 2nd order) | Within 1.6 % along, across and diagonal to the axis; exact $1/r$ decay |
 | Bowl focal gain | O'Neil maximum 22.68 (`bowl_water.yaml`, $kh$ = 22.45) | 22.62 (−0.3 %) |
-| Bowl on-axis curve | O'Neil (1949) | Mean error 0.12 % of the peak, worst 0.25 % (2nd order: 3 % and 8 %) |
-| Bowl focal plane | Rayleigh integral, direct quadrature | Main lobe within 0.07 %, −6 dB diameter within 0.05 % |
+| Bowl on-axis curve | O'Neil (1949) | Mean error 0.21 % of the peak, worst 0.43 % (2nd order: 4 % and 11 %) |
+| Bowl focal plane | Rayleigh integral, direct quadrature | Main lobe (first 6 mm) within 0.1 % of the peak |
 | Fubini harmonics (`test_nonlinear.py`) | Plane wave, $p_0$ = 3 MPa, $\sigma$ = 0.2 to 0.8 | $B_1$ to $B_5$ all within 0.1 % at 75 points per wavelength |
 | Nonlinear linear limit | 1 kPa: same as the linear solver | Agrees to $10^{-4}$, no harmonics |
 | Axisymmetric heat | Heat conserved; 3D Gaussian spreading | Heat conserved to $10^{-9}$, variance within 2 % |
@@ -267,7 +267,7 @@ on the grids used there.
 
 ## Example results
 
-The three planar configs in [`configs/`](configs) run at 1 MHz on a 500 × 440 grid
+The planar configs in [`configs/`](configs) run at 1 MHz on a 500 × 440 grid
 (Δx = 0.1 mm, 15 points per wavelength), with a 70° arc, R = 30 mm and 32 elements. The two
 `bowl_*` configs are axisymmetric 3D runs (600 × 260 grid) of a 1 MHz bowl with R = 40 mm and
 a 40 mm aperture (F-number 1, 16 rings).
@@ -275,10 +275,11 @@ a 40 mm aperture (F-number 1, 16 rings).
 | Config | Peak \|p\| | Peak position vs focus | −6 dB width (axial × lateral) | T<sub>max</sub> | Max CEM43 | Runtime (Numba) |
 |---|---|---|---|---|---|---|
 | `water.yaml` (A = 0.1 MPa) | 0.55 MPa (gain 5.46, theory 5.46) | −0.35 mm axial | 10.0 × 1.5 mm | – | – | 4.8 s |
-| `tissue_layer.yaml` (A = 0.6 MPa) | 2.95 MPa | −1.05 mm axial | 9.7 × 1.5 mm | 59.6 °C | 1130 min | 2.7 s |
-| `bone_inclusion.yaml` (A = 0.6 MPa) | 2.34 MPa | −3.55 mm axial, +0.45 mm lateral | 9.9 × 1.7 mm | 63.2 °C (at the bone) | 11200 min | 4.1 s |
+| `tissue_layer.yaml` (A = 0.6 MPa) | 2.95 MPa | −1.05 mm axial | 9.7 × 1.5 mm | 59.6 °C | 1120 min | 2.7 s |
+| `bone_inclusion.yaml` (A = 0.6 MPa) | 2.34 MPa | −3.55 mm axial, +0.45 mm lateral | 9.9 × 1.7 mm | 63.1 °C (at the bone) | 10900 min | 4.1 s |
+| `tissue_scan.yaml` (A = 0.7 MPa, 5 points × 2 s) | 3.44 MPa at every point | scanned ±3 mm laterally | – | 62.6 °C | 32800 min | 12 s |
 | `bowl_water.yaml` (A = 0.1 MPa, 4.5 W) | 2.26 MPa (gain 22.6, O'Neil 22.7) | −0.85 mm axial | 13.3 × 2.1 mm | – | – | 2.1 s |
-| `bowl_tissue.yaml` (A = 0.15 MPa, 10 W) | 3.18 MPa | −1.55 mm axial | 12.7 × 2.1 mm | 61.2 °C | 3780 min | 1.6 s |
+| `bowl_tissue.yaml` (A = 0.15 MPa, 10 W) | 3.18 MPa | −1.55 mm axial | 12.7 × 2.1 mm | 61.2 °C | 3740 min | 1.6 s |
 | `bowl_nonlinear.yaml` (A = 0.3 MPa, 40 W, Δx = 0.05 mm) | 6.72 MPa at f0; p+ 8.49, p− −5.80 MPa | −0.87 mm axial | 13.3 × 2.1 mm | – | – | 24 s |
 
 All runs use the default fourth-order stencil and were timed with Numba on a 4-core cloud
@@ -296,6 +297,13 @@ focus:
 (−4, +5) mm. Dot shade shows the firing delay.
 
 ![Steering](docs/figures/steering.png)
+
+**Scanning a line.** `tissue_scan.yaml` steers the 64-element array through five points
+1.5 mm apart (`source.scan`, one CW run per point) and dwells 2 s at each. The separate foci
+merge into one lesion strip 6 mm wide and 14 mm long. The last points are the hottest
+because they start from tissue the earlier points have already warmed.
+
+![Scanned line lesion](docs/figures/tissue_scan_thermal.png)
 
 **Bone-like inclusion.** The bone has about 3.2× the impedance of soft tissue. It reflects a
 large part of the beam (fringes in front of it), shadows the lower half of the aperture,
@@ -389,6 +397,8 @@ Runs check themselves and warn instead of silently returning poor numbers:
 Sources can be specified by power instead of surface pressure: `source.power` (W for a
 bowl, W/m for a planar arc) sets `amplitude` $= \sqrt{2\rho c P/S}$ with the sound speed
 and density at the source. Every run reports the surface pressure and radiated power.
+`source.scan: [[dx1, dy1], [dx2, dy2], ...]` lists steering offsets from the focus that
+are sonicated in turn, each for `thermal.heating_time` (axial offsets only for a bowl).
 `Simulation.power_flux(x_planes, y_planes)` measures the time-averaged power through planes
 after a CW run, which gives a direct energy-balance check of any setup.
 
@@ -467,7 +477,7 @@ outputs. `python scripts/make_figures.py` regenerates every figure in this READM
 ```
 src/hifu_sim/   grid, medium, pml, source, kernels, solver, thermal, analysis, config, cli, plotting
 tests/          validation tests (pytest)
-configs/        water.yaml, tissue_layer.yaml, bone_inclusion.yaml (planar 2D),
+configs/        water.yaml, tissue_layer.yaml, bone_inclusion.yaml, tissue_scan.yaml (planar 2D),
                 bowl_water.yaml, bowl_tissue.yaml, bowl_nonlinear.yaml (axisymmetric 3D)
 examples/       executed Jupyter notebooks
 benchmarks/     naive vs NumPy vs Numba kernel benchmark

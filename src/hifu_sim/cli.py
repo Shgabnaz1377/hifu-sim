@@ -61,6 +61,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
         )
         print(f"  harmonics at the peak (relative to f0): {rel}; "
               f"p+/|p-| = {m['peak_asymmetry']:.2f}")
+    if "scan_points" in m:
+        n = int(m["scan_points"])
+        peaks = [m[f"scan{k}_peak_amplitude_Pa"] / 1e6 for k in range(n)]
+        print(f"  scan: {n} focus positions, peak |p| {min(peaks):.3f} to {max(peaks):.3f} MPa")
     if "temperature_max_C" in m:
         print(f"  max temperature {m['temperature_max_C']:.2f} degC, "
               f"max CEM43 {m['cem43_max_min']:.3g} min")
