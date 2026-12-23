@@ -16,8 +16,10 @@ from .grid import Grid
 from .medium import Medium, Region
 from .pml import PML
 from .solver import CWResult, Simulation
-from .source import ArcTransducer
+from .source import ArcTransducer, BowlTransducer
 from .thermal import BioheatSolver, ThermalResult, absorbed_power_density
+
+GEOMETRIES = ("planar", "axisymmetric")
 
 
 def _take(d: dict[str, Any], section: str, allowed: set[str]) -> dict[str, Any]:
@@ -34,6 +36,11 @@ def _take(d: dict[str, Any], section: str, allowed: set[str]) -> dict[str, Any]:
 class GridConfig:
     size: tuple[float, float] = (0.05, 0.044)
     spacing: float = 1e-4
+    geometry: str = "planar"  # "planar" (2D arc) or "axisymmetric" (3D bowl)
+
+    @property
+    def axisymmetric(self) -> bool:
+        return self.geometry == "axisymmetric"
 
 
 @dataclass
@@ -96,10 +103,14 @@ class RunConfig:
         if unknown:
             raise ValueError(f"unknown top-level keys: {sorted(unknown)}")
 
-        g = _take(d, "grid", {"size", "spacing"})
+        g = _take(d, "grid", {"size", "spacing", "geometry"})
+        geometry = str(g.get("geometry", GridConfig.geometry))
+        if geometry not in GEOMETRIES:
+            raise ValueError(f"grid.geometry must be one of {GEOMETRIES}, got {geometry!r}")
         grid = GridConfig(
             size=_pair(g.get("size", GridConfig.size), "grid.size"),
             spacing=float(g.get("spacing", GridConfig.spacing)),
+            geometry=geometry,
         )
         pml = PMLConfig(**_floatify(_take(d, "pml", {"thickness", "order", "reflection"})))
         pml.thickness, pml.order = int(pml.thickness), int(pml.order)
@@ -189,12 +200,15 @@ class Setup:
 
 def build(config: RunConfig, backend: str | None = None) -> Setup:
     """Instantiate grid, medium, transducer and solver from a configuration."""
-    grid = Grid.from_size(*config.grid.size, config.grid.spacing)
+    grid = Grid.from_size(
+        *config.grid.size, config.grid.spacing, axisymmetric=config.grid.axisymmetric
+    )
     f0 = config.source.frequency
     medium = Medium.from_regions(grid, config.medium.background, config.medium.regions, f0)
     pml = PML(config.pml.thickness, order=config.pml.order, reflection=config.pml.reflection)
     s = config.source
-    transducer = ArcTransducer(
+    kind = BowlTransducer if grid.axisymmetric else ArcTransducer
+    transducer = kind(
         frequency=f0, radius=s.radius, aperture_deg=s.aperture_deg, focus=s.focus,
         amplitude=s.amplitude, n_elements=s.n_elements, steer=s.steer, ramp_cycles=s.ramp_cycles,
     )
@@ -271,6 +285,7 @@ def run(
         "intensity": acoustic.intensity,
         "heat_source": q,
         "pml_cells": np.array([setup.pml.nx_cells, setup.pml.ny_cells]),
+        "axisymmetric": np.array(setup.grid.axisymmetric),
     }
     if thermal_result is not None:
         arrays.update(

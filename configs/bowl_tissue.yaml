@@ -1,0 +1,39 @@
+# The bowl of bowl_water.yaml focusing 15 mm deep into soft tissue behind a water
+# stand-off, followed by a Pennes bioheat run. Because the problem is axisymmetric,
+# temperatures and thermal doses are those of a real 3D focus (still linear acoustics).
+name: bowl_tissue
+description: Spherical bowl focusing 15 mm deep in soft tissue, with heating (3D axisymmetric).
+
+grid:
+  geometry: axisymmetric
+  size: [0.060, 0.026]
+  spacing: 1.0e-4
+
+pml:
+  thickness: 20
+
+medium:
+  background: water
+  regions:
+    - kind: layer
+      material: soft_tissue
+      x_min: 0.030
+      x_max: 1.0
+
+source:
+  frequency: 1.0e6
+  amplitude: 1.5e5         # Pa; about 10 W of acoustic power from the bowl
+  radius: 0.040
+  aperture_deg: 60
+  n_elements: 16
+  focus: [0.045, 0.0]
+
+simulation:
+  cfl: 0.3
+  record_cycles: 4
+
+thermal:
+  enabled: true
+  heating_time: 5.0
+  cooling_time: 5.0
+  initial_temperature: 37.0

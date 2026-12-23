@@ -2,7 +2,7 @@
 
     python scripts/make_figures.py
 
-Runs the three example configurations, a steering sweep and two analytic validation
+Runs the example configurations, a steering sweep and two analytic validation
 cases, writes PNGs to ``docs/figures`` and a summary of the numbers quoted in the README
 to ``docs/figures/metrics.json``. Takes about a minute with Numba installed.
 """
@@ -22,17 +22,21 @@ import numpy as np
 
 from hifu_sim import (
     PML,
+    BowlTransducer,
     Grid,
     Medium,
     Simulation,
     cw_waveform,
     focal_metrics,
+    oneil_on_axis,
     plane_source,
     point_source,
 )
+from hifu_sim.analysis import rayleigh_bowl
 from hifu_sim.config import RunConfig, build, load_config, run
 from hifu_sim.plotting import (
     DIVERGING,
+    GRID,
     SERIES,
     TEXT,
     TEXT_2,
@@ -96,7 +100,7 @@ def steering_sweep(metrics: dict[str, object]) -> None:
 
 
 def config_runs(metrics: dict[str, object], tmp: Path) -> None:
-    for name in ("tissue_layer", "bone_inclusion"):
+    for name in ("tissue_layer", "bone_inclusion", "bowl_tissue"):
         cfg = load_config(ROOT / "configs" / f"{name}.yaml")
         result = run(cfg, tmp / name, plots=False)
         metrics[name] = result.metrics
@@ -166,6 +170,62 @@ def validation(metrics: dict[str, object]) -> None:
     plt.close(fig)
 
 
+def bowl_validation(metrics: dict[str, object]) -> None:
+    """bowl_water.yaml (axisymmetric 3D) vs O'Neil on axis and the Rayleigh integral."""
+    cfg = load_config(ROOT / "configs" / "bowl_water.yaml")
+    setup = build(cfg)
+    res = setup.simulation.run_cw(record_periods=cfg.simulation.record_cycles)
+    tr = setup.transducer
+    assert isinstance(tr, BowlTransducer)
+    c0, f0 = 1500.0, tr.frequency
+    m = focal_metrics(res, tr)
+    sl = res.interior
+    x = res.grid.x[sl[0]]
+    z = x - (tr.focus[0] - tr.radius)
+    keep = z > 0.004
+    on_axis = res.amplitude[sl[0], 0][keep] / tr.amplitude
+    theory_axis = oneil_on_axis(z[keep], f0, tr.radius, tr.aperture_radius, c0)
+
+    i, _ = res.grid.index_of(*tr.focus)
+    r = res.grid.y[:60]
+    lateral = res.amplitude[i, :60] / tr.amplitude
+    r_fine = np.linspace(0, r[-1], 241)
+    theory_lat = rayleigh_bowl(tr.radius, r_fine, f0, tr.radius, tr.aperture_radius, c0)
+    m["oneil_peak_gain"] = float(theory_axis.max())
+    m["kh"] = tr.focal_gain_estimate(c0)
+    m["on_axis_mean_abs_error_rel_peak"] = float(
+        np.mean(np.abs(on_axis - theory_axis)) / theory_axis.max()
+    )
+    m["acoustic_power_W"] = tr.acoustic_power(c0, 1000.0)
+    metrics["bowl_water"] = m
+
+    with style():
+        fig, axes = plt.subplots(1, 3, figsize=(16, 4.0), constrained_layout=True,
+                                 gridspec_kw={"width_ratios": [1.25, 1, 1]})
+        plot_amplitude(axes[0], res, tr.target, title="Spherical bowl in water (axisymmetric)")
+        ax = axes[1]
+        ax.plot(x[keep] * 1e3, theory_axis, color=TEXT_2, lw=1.5, ls="--",
+                label="O'Neil (1949)")
+        ax.plot(x[keep][::6] * 1e3, on_axis[::6], "o", ms=4, color=SERIES[0], label="FDTD")
+        ax.axvline(tr.focus[0] * 1e3, color=GRID, lw=1)
+        ax.set_xlabel("axial x [mm]")
+        ax.set_ylabel("|p| / p0")
+        ax.set_title("On-axis pressure", loc="left")
+        ax.legend()
+        ax.grid(True, axis="y")
+        ax = axes[2]
+        ax.plot(r_fine * 1e3, theory_lat, color=TEXT_2, lw=1.5, ls="--",
+                label="Rayleigh integral")
+        ax.plot(r[::2] * 1e3, lateral[::2], "o", ms=4, color=SERIES[0], label="FDTD")
+        ax.set_xlabel("radius r [mm]")
+        ax.set_ylabel("|p| / p0")
+        ax.set_title("Focal plane", loc="left")
+        ax.legend()
+        ax.grid(True, axis="y")
+    fig.savefig(FIG / "bowl_validation.png")
+    plt.close(fig)
+
+
 def main() -> None:
     FIG.mkdir(parents=True, exist_ok=True)
     metrics: dict[str, object] = {}
@@ -176,6 +236,7 @@ def main() -> None:
         steering_sweep(metrics)
         config_runs(metrics, Path(tmp))
         validation(metrics)
+        bowl_validation(metrics)
     (FIG / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
     print(json.dumps(metrics, indent=2))
 

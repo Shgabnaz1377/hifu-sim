@@ -145,18 +145,29 @@ class ArcTransducer:
         return math.radians(self.aperture_deg) / 2.0
 
     @property
+    def _theta_min(self) -> float:
+        """Smallest polar angle on the radiating surface (``-half_angle`` for the arc)."""
+        return -self.half_angle
+
+    def _check_grid(self, grid: Grid) -> None:
+        if grid.axisymmetric:
+            raise ValueError(
+                "ArcTransducer needs a planar grid; use BowlTransducer on an axisymmetric grid"
+            )
+
+    @property
     def target(self) -> tuple[float, float]:
         return (self.focus[0] + self.steer[0], self.focus[1] + self.steer[1])
 
     def arc_points(self, n: int) -> tuple[FloatArray, FloatArray, FloatArray]:
         """``n`` points ``(x, y, theta)`` evenly spaced in angle along the arc."""
-        theta = np.linspace(-self.half_angle, self.half_angle, n)
+        theta = np.linspace(self._theta_min, self.half_angle, n)
         x = self.focus[0] - self.radius * np.cos(theta)
         y = self.focus[1] + self.radius * np.sin(theta)
         return x, y, theta
 
     def element_centres(self) -> tuple[FloatArray, FloatArray]:
-        edges = np.linspace(-self.half_angle, self.half_angle, self.n_elements + 1)
+        edges = np.linspace(self._theta_min, self.half_angle, self.n_elements + 1)
         theta = 0.5 * (edges[1:] + edges[:-1])
         return (
             self.focus[0] - self.radius * np.cos(theta),
@@ -172,7 +183,8 @@ class ArcTransducer:
         return delays
 
     def arc_length(self) -> float:
-        return 2.0 * self.radius * self.half_angle
+        """Length of the radiating curve in the simulation plane [m]."""
+        return self.radius * (self.half_angle - self._theta_min)
 
     def to_source(self, grid: Grid, c0: float) -> PressureSource:
         """Rasterise the arc onto ``grid``.
@@ -182,6 +194,7 @@ class ArcTransducer:
         ``dx``, so the total source strength per unit arc length is independent of how
         the staircase falls on the grid.
         """
+        self._check_grid(grid)
         ds = min(grid.dx, grid.spacing_y) / 8.0
         n = max(math.ceil(self.arc_length() / ds) + 1, 2)
         x, y, theta = self.arc_points(n)
@@ -198,9 +211,8 @@ class ArcTransducer:
         theta_sum = np.zeros(cells.size)
         np.add.at(theta_sum, inverse, theta)
         theta_cell = theta_sum / counts
-        elem = np.floor(
-            (theta_cell + self.half_angle) / (2.0 * self.half_angle) * self.n_elements
-        ).astype(np.intp)
+        span = self.half_angle - self._theta_min
+        elem = np.floor((theta_cell - self._theta_min) / span * self.n_elements).astype(np.intp)
         elem = np.clip(elem, 0, self.n_elements - 1)
         delays = self.element_delays(c0)[elem]
         return PressureSource(
@@ -221,3 +233,57 @@ class ArcTransducer:
         """
         wavelength = c0 / self.frequency
         return self.arc_length() / math.sqrt(wavelength * self.radius)
+
+
+@dataclass(frozen=True)
+class BowlTransducer(ArcTransducer):
+    """Spherically focused bowl (3D), for axisymmetric grids.
+
+    The bowl is the spherical cap of radius of curvature ``radius`` centred on the
+    geometric ``focus``, which must lie on the symmetry axis (``focus[1] == 0``). It
+    opens towards ``+x`` with full aperture angle ``aperture_deg``, so its aperture
+    radius is ``a = radius * sin(aperture_deg / 2)``. In the meridional plane it is
+    the arc ``0 <= theta <= aperture_deg / 2``; the axisymmetric solver sweeps it
+    around the axis.
+
+    ``n_elements`` divides the bowl into equal-angle annular rings. An annular array
+    can only steer along the axis, so ``steer`` must be ``(dx, 0)``.
+    """
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.focus[1] != 0.0:
+            raise ValueError("a bowl's focus must lie on the symmetry axis (focus y = 0)")
+        if self.steer[1] != 0.0:
+            raise ValueError("an annular array can only steer along the axis (steer y = 0)")
+
+    @property
+    def _theta_min(self) -> float:
+        return 0.0
+
+    def _check_grid(self, grid: Grid) -> None:
+        if not grid.axisymmetric:
+            raise ValueError("BowlTransducer needs an axisymmetric grid (Grid(axisymmetric=True))")
+
+    @property
+    def aperture_radius(self) -> float:
+        """Radius ``a`` of the bowl's rim circle [m]."""
+        return self.radius * math.sin(self.half_angle)
+
+    @property
+    def dome_height(self) -> float:
+        """Depth ``h = R - sqrt(R^2 - a^2)`` of the cap [m]."""
+        return self.radius * (1.0 - math.cos(self.half_angle))
+
+    @property
+    def surface_area(self) -> float:
+        """Area of the radiating cap, ``2 pi R h`` [m^2]."""
+        return 2.0 * math.pi * self.radius * self.dome_height
+
+    def focal_gain_estimate(self, c0: float) -> float:
+        """O'Neil's linear pressure gain at the geometric focus, ``k h``."""
+        return 2.0 * math.pi * self.frequency / c0 * self.dome_height
+
+    def acoustic_power(self, c0: float, rho0: float) -> float:
+        """Radiated power ``p0^2 S / (2 rho0 c0)`` for surface pressure ``amplitude`` [W]."""
+        return self.amplitude**2 * self.surface_area / (2.0 * rho0 * c0)

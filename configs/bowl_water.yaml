@@ -1,0 +1,34 @@
+# A 3D spherically focused bowl in water, simulated on an axisymmetric (x, r) grid.
+# 1 MHz, radius of curvature 40 mm, 60-degree aperture (aperture radius 20 mm,
+# F-number 1). O'Neil's solution gives a linear focal gain k h = 22.4. Compare with
+# water.yaml: the same kind of aperture in 2D focuses only to a line.
+name: bowl_water
+description: 1 MHz spherical bowl (F-number 1) in water, axisymmetric 3D.
+
+grid:
+  geometry: axisymmetric   # x is the axis, y is the radius r >= 0
+  size: [0.060, 0.026]     # axial length, largest radius [m]
+  spacing: 1.0e-4          # 15 points per wavelength in water at 1 MHz
+
+pml:
+  thickness: 20            # at both axial ends and at the outer radius (not the axis)
+
+medium:
+  background: water
+  regions: []
+
+source:
+  frequency: 1.0e6
+  amplitude: 1.0e5         # Pa, surface pressure (rho c u0)
+  radius: 0.040            # radius of curvature = geometric focal length [m]
+  aperture_deg: 60         # full opening angle; aperture radius = R sin(30 deg) = 20 mm
+  n_elements: 16           # equal-angle annular rings
+  focus: [0.045, 0.0]      # on the axis
+  steer: [0.0, 0.0]        # annular arrays steer along the axis only
+
+simulation:
+  cfl: 0.3
+  record_cycles: 4
+
+thermal:
+  enabled: false

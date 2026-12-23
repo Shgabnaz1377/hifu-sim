@@ -70,3 +70,33 @@ def test_cli_reports_bad_config(tmp_path, capsys):
     bad.write_text("grid: {size: [0.01, 0.01], spacing: -1}\n", encoding="utf-8")
     assert main(["run", str(bad), "-o", str(tmp_path)]) == 2
     assert "error" in capsys.readouterr().err
+
+
+def test_cli_axisymmetric_bowl_run(tmp_path):
+    cfg = {
+        **TINY,
+        "name": "tinybowl",
+        "grid": {"geometry": "axisymmetric", "size": [0.017, 0.008], "spacing": 2.0e-4},
+        "source": {**TINY["source"], "focus": [0.0135, 0.0], "n_elements": 4},
+    }
+    cfg_path = tmp_path / "bowl.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    out = tmp_path / "out"
+    assert main(["run", str(cfg_path), "-o", str(out), "-q"]) == 0
+    data = np.load(out / "tinybowl.npz")
+    assert bool(data["axisymmetric"])
+    assert data["temperature_max"].max() > 37.0
+    metrics = json.loads((out / "tinybowl_metrics.json").read_text())["metrics"]
+    assert metrics["peak_y_m"] < 2.0e-4  # on the axis
+    assert (out / "tinybowl_thermal.png").is_file()
+
+
+def test_config_rejects_unknown_geometry():
+    with pytest.raises(ValueError, match="geometry"):
+        RunConfig.from_dict({"grid": {"geometry": "spherical"}})
+
+
+def test_axisymmetric_config_needs_focus_on_axis():
+    cfg = RunConfig.from_dict({"grid": {"geometry": "axisymmetric"}})  # default focus is off-axis
+    with pytest.raises(ValueError, match="axis"):
+        build(cfg, backend="numpy")

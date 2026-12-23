@@ -71,7 +71,9 @@ class BioheatSolver:
 
     Conductivity at a face is the harmonic mean of its neighbours, which keeps the heat
     flux continuous across material interfaces. The outer boundary is held at the
-    initial temperature (body core far from the focus).
+    initial temperature (body core far from the focus). On an axisymmetric grid the
+    radial flux is weighted by the face radius, so no heat crosses the axis ``r = 0``
+    and the scheme conserves the volume integral ``sum rho C T 2 pi r dx dr``.
     """
 
     def __init__(
@@ -90,6 +92,12 @@ class BioheatSolver:
         kp = np.pad(k, 1, mode="edge")
         self.kx = 2.0 * kp[1:, 1:-1] * kp[:-1, 1:-1] / (kp[1:, 1:-1] + kp[:-1, 1:-1])
         self.ky = 2.0 * kp[1:-1, 1:] * kp[1:-1, :-1] / (kp[1:-1, 1:] + kp[1:-1, :-1])
+        if grid.axisymmetric:
+            # (1/r) d(r k dT/dr)/dr: weight face fluxes by r_f, divide by r_c later
+            self.ky = self.ky * grid.y_faces[None, :]
+            self._inv_r: FloatArray | None = 1.0 / grid.y[None, :]
+        else:
+            self._inv_r = None
 
     def stable_dt(self, safety: float = 0.9) -> float:
         dx, dy = self.grid.dx, self.grid.spacing_y
@@ -102,7 +110,10 @@ class BioheatSolver:
         tp = np.pad(temp, 1, mode="constant", constant_values=t_boundary)
         fx = self.kx * (tp[1:, 1:-1] - tp[:-1, 1:-1]) / dx  # flux on x faces (nx+1, ny)
         fy = self.ky * (tp[1:-1, 1:] - tp[1:-1, :-1]) / dy
-        div = (fx[1:] - fx[:-1]) / dx + (fy[:, 1:] - fy[:, :-1]) / dy
+        div_y = (fy[:, 1:] - fy[:, :-1]) / dy
+        if self._inv_r is not None:
+            div_y *= self._inv_r
+        div = (fx[1:] - fx[:-1]) / dx + div_y
         rhs: FloatArray = (div - self.perf * (temp - self.t_arterial) + q) / self.rho_c
         return rhs
 
