@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import warnings
 from collections.abc import Callable, Mapping
@@ -67,6 +68,7 @@ class SourceConfig:
     focus: tuple[float, float] = (0.038, 0.022)
     steer: tuple[float, float] = (0.0, 0.0)
     ramp_cycles: float = 3.0
+    power: float | None = None  # [W] (axisymmetric) or [W/m] (planar); sets the amplitude
 
 
 @dataclass
@@ -137,8 +139,10 @@ class RunConfig:
         s = _take(
             d, "source",
             {"frequency", "amplitude", "radius", "aperture_deg", "n_elements", "focus", "steer",
-             "ramp_cycles"},
+             "ramp_cycles", "power"},
         )
+        if "power" in s and "amplitude" in s:
+            raise ValueError("give either source.amplitude or source.power, not both")
         source = SourceConfig(
             frequency=float(s.get("frequency", SourceConfig.frequency)),
             amplitude=float(s.get("amplitude", SourceConfig.amplitude)),
@@ -148,6 +152,7 @@ class RunConfig:
             focus=_pair(s.get("focus", SourceConfig.focus), "source.focus"),
             steer=_pair(s.get("steer", SourceConfig.steer), "source.steer"),
             ramp_cycles=float(s.get("ramp_cycles", SourceConfig.ramp_cycles)),
+            power=None if s.get("power") is None else float(s["power"]),
         )
 
         sim = _take(
@@ -228,6 +233,8 @@ class Setup:
     pml: PML
     transducer: ArcTransducer
     simulation: Simulation
+    c0: float = 1500.0  # sound speed and density at the source [m/s], [kg/m^3]
+    rho0: float = 1000.0
 
 
 def build(config: RunConfig, backend: str | None = None) -> Setup:
@@ -253,8 +260,13 @@ def build(config: RunConfig, backend: str | None = None) -> Setup:
     )
     i, j = np.unravel_index(transducer.to_source(grid, 1.0).indices, grid.shape)
     c0 = float(np.median(medium.sound_speed[i, j]))
+    rho0 = float(np.median(medium.density[i, j]))
+    if s.power is not None:
+        transducer = dataclasses.replace(
+            transducer, amplitude=transducer.amplitude_for_power(s.power, c0, rho0)
+        )
     sim.add_source(transducer.to_source(grid, c0))
-    setup = Setup(grid, medium, pml, transducer, sim)
+    setup = Setup(grid, medium, pml, transducer, sim, c0, rho0)
     for message in check_setup(setup):
         warnings.warn(message, UserWarning, stacklevel=2)
     return setup
@@ -332,6 +344,8 @@ def run(
         progress=progress,
     )
     metrics = focal_metrics(acoustic, setup.transducer)
+    metrics["source_amplitude_Pa"] = setup.transducer.amplitude
+    metrics["source_power_W"] = setup.transducer.acoustic_power(setup.c0, setup.rho0)
 
     do_thermal = config.thermal.enabled if thermal is None else thermal
     thermal_result: ThermalResult | None = None

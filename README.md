@@ -25,7 +25,7 @@ power into a temperature rise and a CEM43 thermal dose.
 * **Performance:** fully vectorised NumPy kernel with no temporaries in the hot loop, plus an
   optional multithreaded Numba kernel. If Numba is not installed, the code falls back to
   NumPy with a warning.
-* **Validation:** 168 pytest tests compare the solver with closed-form results: phase speed,
+* **Validation:** 175 pytest tests compare the solver with closed-form results: phase speed,
   absorption, reflection, cylindrical and spherical spreading, focal gain, focal width,
   O'Neil's bowl solution, the Rayleigh integral, the Fubini solution for harmonics, PML energy decay, the CFL bound, Pennes
   and CEM43. The suite runs in 40 to 60 s.
@@ -249,6 +249,8 @@ on the grids used there.
 | Pennes, axisymmetric | 3D Gaussian hot spot: $\langle x^2 + r^2\rangle = 3(\sigma_0^2 + 2\kappa t)$, peak $\propto (\sigma_0/\sigma)^3$ | Both within 1 %; heat conserved to $10^{-3}$ |
 | Pulsed heating | Rise equals $Q\,t_\mathrm{on}/\rho C$ for pulses that do not line up with the steps; duty $D$ scales the rise by exactly $D$ | Exact to $10^{-9}$ |
 | CEM43 | 1 min at 43/44/46/42 °C gives 1/2/8/0.25 min | Exact |
+| Energy balance (`test_power.py`) | Power in − power out through a closed box (`power_flux`, flux $\overline{p\,u}$) = absorbed $\int 2\alpha I\,dV$ | Within 0.8 % (bowl in tissue, axisymmetric) and 2 % (arc, planar); in water (`bowl_water.yaml`) the residual is 0.01 % of the radiated power |
+| Source power | $P = p_0^2 S/(2\rho c)$ | Disc just in front of the `bowl_water.yaml` bowl carries 0.995 $P$; 0.989 $P$ for a bowl 7 wavelengths across |
 | Kernels (`test_kernels.py`) | Naive = NumPy = Numba | Identical up to round-off on a random heterogeneous medium, both stencils, planar and axisymmetric, linear and nonlinear |
 
 ![Validation against analytic solutions](docs/figures/validation.png)
@@ -373,6 +375,12 @@ Runs check themselves and warn instead of silently returning poor numbers:
   `CWResult.extra["steady_state_change"]` (about 10⁻⁵ for the example configs).
 * **Geometry:** a focus or steering target outside the grid or inside the PML, and a
   steered arc whose element pitch exceeds half a wavelength (grating lobes).
+
+Sources can be specified by power instead of surface pressure: `source.power` (W for a
+bowl, W/m for a planar arc) sets `amplitude` $= \sqrt{2\rho c P/S}$ with the sound speed
+and density at the source. Every run reports the surface pressure and radiated power.
+`Simulation.power_flux(x_planes, y_planes)` measures the time-averaged power through planes
+after a CW run, which gives a direct energy-balance check of any setup.
 
 Configs are short YAML files, for example:
 
