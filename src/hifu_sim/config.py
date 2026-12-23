@@ -19,7 +19,7 @@ from .medium import Medium, Region
 from .pml import PML
 from .solver import CWResult, Simulation
 from .source import ArcTransducer, BowlTransducer
-from .thermal import BioheatSolver, ThermalResult
+from .thermal import CEM43_THRESHOLD, BioheatSolver, ThermalResult
 
 GEOMETRIES = ("planar", "axisymmetric")
 
@@ -100,6 +100,9 @@ class ThermalConfig:
     duty_cycle: float = 1.0
     pulse_period: float | None = None  # [s]; None with duty_cycle < 1 = time-averaged
     perfusion_shutdown: float | None = None  # CEM43 dose [min] that stops perfusion
+    # attenuation multiplier for coagulated tissue (dose >= 240 CEM43); 1 = no change
+    coagulation_absorption: float = 1.0
+    feedback_interval: float | None = None  # [s] between acoustic updates while heating
 
 
 @dataclass
@@ -181,7 +184,8 @@ class RunConfig:
             d,
             "thermal",
             {"enabled", "heating_time", "cooling_time", "initial_temperature", "duty_cycle",
-             "pulse_period", "perfusion_shutdown"},
+             "pulse_period", "perfusion_shutdown", "coagulation_absorption",
+             "feedback_interval"},
         )
         thermal = ThermalConfig(
             enabled=bool(th.get("enabled", True)),
@@ -195,11 +199,25 @@ class RunConfig:
             perfusion_shutdown=(
                 None if th.get("perfusion_shutdown") is None else float(th["perfusion_shutdown"])
             ),
+            coagulation_absorption=float(th.get("coagulation_absorption", 1.0)),
+            feedback_interval=(
+                None if th.get("feedback_interval") is None else float(th["feedback_interval"])
+            ),
         )
         if not 0.0 <= thermal.duty_cycle <= 1.0:
             raise ValueError("thermal.duty_cycle must be between 0 and 1")
         if thermal.pulse_period is not None and thermal.pulse_period <= 0.0:
             raise ValueError("thermal.pulse_period must be positive")
+        if thermal.coagulation_absorption <= 0.0:
+            raise ValueError("thermal.coagulation_absorption must be positive")
+        if thermal.feedback_interval is not None:
+            if thermal.feedback_interval <= 0.0:
+                raise ValueError("thermal.feedback_interval must be positive")
+            if source.scan or thermal.pulse_period is not None:
+                raise ValueError("thermal.feedback_interval does not support source.scan or "
+                                 "thermal.pulse_period yet")
+        elif thermal.coagulation_absorption != 1.0:
+            raise ValueError("thermal.coagulation_absorption needs thermal.feedback_interval")
         return cls(
             name=str(d.get("name", "run")),
             description=str(d.get("description", "")),
@@ -247,6 +265,18 @@ class Setup:
     scan: list[tuple[float, float]] = field(default_factory=list)  # steering offsets [m]
 
 
+def _simulation(
+    config: RunConfig, grid: Grid, medium: Medium, pml: PML, backend: str
+) -> Simulation:
+    return Simulation(
+        grid, medium, config.source.frequency, pml=pml, cfl=config.simulation.cfl,
+        backend=backend,
+        nonlinear=config.simulation.nonlinear,
+        order=config.simulation.order,
+        absorption=config.simulation.absorption_model,
+    )
+
+
 def build(config: RunConfig, backend: str | None = None) -> Setup:
     """Instantiate grid, medium, transducer and solver from a configuration."""
     grid = Grid.from_size(
@@ -261,13 +291,7 @@ def build(config: RunConfig, backend: str | None = None) -> Setup:
         frequency=f0, radius=s.radius, aperture_deg=s.aperture_deg, focus=s.focus,
         amplitude=s.amplitude, n_elements=s.n_elements, steer=s.steer, ramp_cycles=s.ramp_cycles,
     )
-    sim = Simulation(
-        grid, medium, f0, pml=pml, cfl=config.simulation.cfl,
-        backend=backend or config.simulation.backend,
-        nonlinear=config.simulation.nonlinear,
-        order=config.simulation.order,
-        absorption=config.simulation.absorption_model,
-    )
+    sim = _simulation(config, grid, medium, pml, backend or config.simulation.backend)
     i, j = np.unravel_index(transducer.to_source(grid, 1.0).indices, grid.shape)
     c0 = float(np.median(medium.sound_speed[i, j]))
     rho0 = float(np.median(medium.density[i, j]))
@@ -413,6 +437,101 @@ def run_thermal(
     )
 
 
+def run_thermal_feedback(
+    config: RunConfig,
+    setup: Setup,
+    acoustic: CWResult,
+    heat_source: FloatArray,
+    progress: Callable[[int, int], None] | None = None,
+) -> tuple[ThermalResult, CWResult, int]:
+    """Bioheat step that re-computes the acoustic field as the tissue coagulates.
+
+    Heating is split into parts of about ``thermal.feedback_interval`` seconds. After
+    each part, cells whose dose has reached 240 CEM43 get their attenuation multiplied
+    by ``thermal.coagulation_absorption`` and, if any cell changed, the CW field and its
+    heat source are recomputed before heating continues from the current temperature
+    and dose. Returns the thermal result, the last acoustic result and the number of
+    acoustic updates. With a factor of 1 the result equals :func:`run_thermal`'s.
+    """
+    th = config.thermal
+    assert th.feedback_interval is not None
+    bio = BioheatSolver(
+        setup.grid, setup.medium, th.initial_temperature, backend=setup.simulation.backend
+    )
+    # the steps of an uninterrupted run, shared out over the parts
+    n_steps = int(np.ceil(th.heating_time / bio.stable_dt() - 1e-9))
+    dt = th.heating_time / n_steps if n_steps else bio.stable_dt()
+    n_parts = max(1, min(n_steps, round(th.heating_time / th.feedback_interval)))
+    bounds = np.linspace(0, n_steps, n_parts + 1).round().astype(int)
+    probe = np.unravel_index(int(np.argmax(heat_source)), heat_source.shape)
+    probe_ij = (int(probe[0]), int(probe[1]))
+
+    alpha0 = setup.medium.alpha.copy()
+    coagulated = np.zeros(setup.grid.shape, dtype=bool)
+    temp: float | FloatArray = th.initial_temperature
+    dose: FloatArray | None = None
+    tmax: FloatArray | None = None
+    times: list[FloatArray] = [np.zeros(1)]
+    trace: list[FloatArray] = [np.array([th.initial_temperature])]
+    q, current, updates, t_off = heat_source, acoustic, 0, 0.0
+
+    def interior(qq: FloatArray) -> FloatArray:
+        out = np.zeros_like(qq)
+        out[acoustic.interior] = qq[acoustic.interior]
+        return out
+
+    def advance(src: FloatArray, steps: int, cooling: float) -> ThermalResult:
+        nonlocal temp, dose, tmax, t_off
+        r = bio.simulate_sequence(
+            [(src, steps * dt)], cooling_time=cooling, initial_temperature=temp,
+            initial_dose=dose, dt=dt if cooling == 0.0 else None, probe=probe_ij,
+            duty_cycle=th.duty_cycle, perfusion_shutdown=th.perfusion_shutdown,
+        )
+        times.append(r.times[1:] + t_off)
+        trace.append(r.probe_temperature[1:])
+        t_off += float(r.times[-1])
+        temp, dose = r.temperature_final, r.cem43
+        tmax = r.temperature_max if tmax is None else np.maximum(tmax, r.temperature_max)
+        return r
+
+    for k in range(n_parts):
+        advance(interior(q), int(bounds[k + 1] - bounds[k]), 0.0)
+        assert dose is not None
+        now = dose >= CEM43_THRESHOLD
+        if k < n_parts - 1 and th.coagulation_absorption != 1.0 and np.any(now != coagulated):
+            coagulated = now
+            medium = dataclasses.replace(
+                setup.medium, alpha=np.where(coagulated, th.coagulation_absorption, 1.0) * alpha0
+            )
+            sim = _simulation(config, setup.grid, medium, setup.pml, setup.simulation.backend)
+            sim.add_source(setup.transducer.to_source(setup.grid, setup.c0))
+            current = sim.run_cw(
+                t_end=config.simulation.t_end,
+                record_periods=config.simulation.record_cycles,
+                harmonics=config.simulation.harmonics,
+                ramp_cycles=config.source.ramp_cycles,
+                progress=progress,
+            )
+            q = sim.heat_source(current)
+            updates += 1
+    heat_end = np.array(temp, dtype=np.float64)
+    final = advance(np.zeros(setup.grid.shape), 0, th.cooling_time)
+    assert dose is not None and tmax is not None
+    result = ThermalResult(
+        times=np.concatenate(times),
+        probe_temperature=np.concatenate(trace),
+        probe_index=probe_ij,
+        temperature_max=tmax,
+        temperature_end_of_heating=heat_end,
+        temperature_final=final.temperature_final,
+        cem43=dose,
+        dt=dt,
+        heating_time=th.heating_time,
+        duty_cycle=th.duty_cycle,
+    )
+    return result, current, updates
+
+
 def run(
     config: RunConfig,
     out_dir: str | Path,
@@ -434,8 +553,24 @@ def run(
     thermal_result: ThermalResult | None = None
     q = heat_sources[0]
     if do_thermal:
-        thermal_result = run_thermal(config, setup, acoustic, heat_sources)
+        if config.thermal.feedback_interval is not None:
+            thermal_result, final_acoustic, updates = run_thermal_feedback(
+                config, setup, acoustic, heat_sources[0], progress
+            )
+            metrics["feedback_updates"] = float(updates)
+            metrics["final_peak_amplitude_Pa"] = float(
+                np.max(final_acoustic.amplitude[final_acoustic.interior])
+            )
+        else:
+            thermal_result = run_thermal(config, setup, acoustic, heat_sources)
         metrics["temperature_max_C"] = float(np.max(thermal_result.temperature_max))
+        if metrics["temperature_max_C"] >= 100.0:
+            warnings.warn(
+                f"the peak temperature reaches {metrics['temperature_max_C']:.0f} degC: tissue "
+                "water would boil, which the model does not include; lower the power",
+                RuntimeWarning,
+                stacklevel=2,
+            )
         metrics["cem43_max_min"] = float(np.max(thermal_result.cem43))
         metrics.update(lesion_metrics(setup.grid, thermal_result.cem43, region=acoustic.interior))
         metrics["thermal_dt_s"] = thermal_result.dt

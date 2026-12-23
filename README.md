@@ -26,7 +26,7 @@ power into a temperature rise and a CEM43 thermal dose.
 * **Performance:** fully vectorised NumPy kernel with no temporaries in the hot loop, plus an
   optional multithreaded Numba kernel. If Numba is not installed, the code falls back to
   NumPy with a warning.
-* **Validation:** 189 pytest tests compare the solver with closed-form results: phase speed,
+* **Validation:** 194 pytest tests compare the solver with closed-form results: phase speed,
   absorption, reflection, cylindrical and spherical spreading, focal gain, focal width,
   O'Neil's bowl solution, the Rayleigh integral, the Fubini solution for harmonics, energy
   balance, PML energy decay, the CFL bound, Pennes and CEM43. The suite runs in 40 to 60 s.
@@ -199,6 +199,18 @@ dose reaches 240 CEM43, a simple model of the vascular shutdown in coagulated ti
 (off by default). `BioheatSolver.simulate_sequence([(q1, t1), (q2, t2), ...])` applies
 several heat sources in turn, for example the fields of a focus steered from point to
 point, or a pause (zero source) between sonications.
+
+Tissue absorbs more ultrasound once it has coagulated (see e.g. Damianou et al., 1997),
+so a growing lesion heats itself faster and shadows the tissue behind it.
+`thermal.coagulation_absorption: F` with `thermal.feedback_interval: Δt` couples the two
+solvers: heating runs in parts of about Δt, and after each part the attenuation of every
+cell above 240 CEM43 becomes F times its original value, and the CW field and heat source
+are recomputed before heating continues from the current temperature and dose. For
+`tissue_layer.yaml` heated for 8 s with F = 2 and Δt = 0.5 s (8 acoustic updates), the peak
+temperature rises from 73.0 to 91.4 °C, the lesion widens from 2.6 to 3.4 mm (area +22 %),
+and the focal pressure drops by 2 % behind the coagulated tissue. With F = 1 the coupled
+run reproduces the plain run exactly. Runs warn when the peak temperature reaches 100 °C,
+because boiling is not modelled.
 
 ## Numerical method
 
@@ -515,9 +527,11 @@ This is a teaching and research-prototype code, **not** a treatment-planning too
 * **Finite differences.** The fourth-order stencil is accurate to about 0.1 % at 6 to 8 points
   per wavelength, but time stepping stays second order, and material interfaces are still
   staircased to the grid (a curved bone surface is a staircase of cells).
-* **Thermal model.** Properties are constant (no temperature dependence; perfusion
-  shutdown is an optional on/off switch at a dose threshold), the outer boundary is held at the initial temperature, and the explicit time
-  step is limited by diffusion.
+* **Thermal model.** Properties do not depend on temperature. Perfusion shutdown and a
+  higher attenuation of coagulated tissue are optional on/off switches at a dose
+  threshold. There is no boiling or cavitation, and the sound speed does not change with
+  temperature (no thermal lensing). The outer boundary is held at the initial
+  temperature, and the explicit time step is limited by diffusion.
 * Material values are representative and rounded (see `MATERIALS` in `medium.py`), not
   patient-specific.
 
@@ -543,6 +557,9 @@ This is a teaching and research-prototype code, **not** a treatment-planning too
 * H. T. O'Neil, "Theory of focusing radiators," *J. Acoust. Soc. Am.* 21(5), 516–526 (1949).
 * H. H. Pennes, "Analysis of tissue and arterial blood temperatures in the resting human
   forearm," *J. Appl. Physiol.* 1(2), 93–122 (1948).
+* C. A. Damianou, N. T. Sanghvi, F. J. Fry, R. Maass-Moreno, "Dependence of ultrasonic
+  attenuation and absorption in dog soft tissues on temperature and thermal dose,"
+  *J. Acoust. Soc. Am.* 102(1), 628–634 (1997).
 * S. A. Sapareto, W. C. Dewey, "Thermal dose determination in cancer therapy,"
   *Int. J. Radiat. Oncol. Biol. Phys.* 10(6), 787–800 (1984).
 * G. ter Haar, C. Coussios, "High intensity focused ultrasound: Physical principles and
