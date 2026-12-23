@@ -16,8 +16,9 @@ power into a temperature rise and a CEM43 thermal dose.
 * **Physics:** linear or nonlinear (B/A) acoustics with heterogeneous sound speed, density,
   attenuation and nonlinearity maps; harmonic extraction; split-field perfectly matched
   layer (PML); arc transducer with per-element delays for steering; axisymmetric (3D) mode
-  with spherical bowls and annular arrays; peak-pressure and intensity maps; Pennes bioheat
-  equation and CEM43 dose.
+  with spherical bowls and annular arrays; optional power-law absorption of harmonics;
+  peak-pressure, intensity and power-flux measurements; Pennes bioheat equation (continuous
+  or pulsed) and CEM43 dose.
 * **Numerics:** staggered-grid leapfrog scheme (Yee/Virieux type), fourth order in space by
   default (second order available), CFL-based time step, semi-implicit damping terms,
   sub-cell placement of curved sources, and lock-in (single-bin DFT) extraction of
@@ -27,9 +28,9 @@ power into a temperature rise and a CEM43 thermal dose.
   NumPy with a warning.
 * **Validation:** 175 pytest tests compare the solver with closed-form results: phase speed,
   absorption, reflection, cylindrical and spherical spreading, focal gain, focal width,
-  O'Neil's bowl solution, the Rayleigh integral, the Fubini solution for harmonics, PML energy decay, the CFL bound, Pennes
-  and CEM43. The suite runs in 40 to 60 s.
-* **Tooling:** typed `src/` package, YAML configs, a `hifu-sim` CLI, two executed example
+  O'Neil's bowl solution, the Rayleigh integral, the Fubini solution for harmonics, energy
+  balance, PML energy decay, the CFL bound, Pennes and CEM43. The suite runs in 40 to 60 s.
+* **Tooling:** typed `src/` package, YAML configs, a `hifu-sim` CLI, three executed example
   notebooks, and CI running ruff, mypy and pytest on Python 3.11 and 3.12.
 
 ---
@@ -52,8 +53,10 @@ $$
 Eliminating $\mathbf{u}$ in a homogeneous region gives the damped wave equation
 $p_{tt} + \eta\,p_t = c^2\nabla^2 p$. For $\eta \ll \omega$ its plane-wave solution decays as
 $e^{-\alpha x}$, with $\alpha = \eta/(2c)$. Tissue attenuation follows a power law
-$\alpha(f) = \alpha_0 f^{y}$ (with $\alpha_0$ in dB cm⁻¹ MHz⁻ʸ). The power law is evaluated at the drive
-frequency, which is appropriate for the narrow-band continuous-wave runs used here.
+$\alpha(f) = \alpha_0 f^{y}$ (with $\alpha_0$ in dB cm⁻¹ MHz⁻ʸ). By default the power law is evaluated at the drive
+frequency, which is appropriate for linear continuous-wave runs; nonlinear runs use a
+two-term fit that absorbs harmonics more strongly (see
+[Frequency-dependent absorption](#frequency-dependent-absorption)).
 
 From the steady-state complex amplitude $\hat p$ the code reports
 
@@ -458,7 +461,7 @@ outputs. `python scripts/make_figures.py` regenerates every figure in this READM
 src/hifu_sim/   grid, medium, pml, source, kernels, solver, thermal, analysis, config, cli, plotting
 tests/          validation tests (pytest)
 configs/        water.yaml, tissue_layer.yaml, bone_inclusion.yaml (planar 2D),
-                bowl_water.yaml, bowl_tissue.yaml (axisymmetric 3D)
+                bowl_water.yaml, bowl_tissue.yaml, bowl_nonlinear.yaml (axisymmetric 3D)
 examples/       executed Jupyter notebooks
 benchmarks/     naive vs NumPy vs Numba kernel benchmark
 scripts/        make_figures.py (README figures + docs/figures/metrics.json)
