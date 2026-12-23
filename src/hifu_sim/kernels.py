@@ -46,6 +46,10 @@ class Coefficients:
 
     Velocity: ``u <- a_u * u - c_u * (p[+] - p[-])``.
     Pressure: ``p_s <- a_p * p_s - c_p * (u[+] - u[-])`` for each split component ``s``.
+
+    With ``nl`` set (nonlinear runs) the pressure increments are divided by
+    ``1 - nl * p`` with ``nl = 2 beta / (rho c^2)``, i.e. the local bulk modulus grows
+    with pressure and the wave speed becomes ``c (1 + beta p / (rho c^2))``.
     """
 
     aux: FloatArray  # (nx-1, ny)
@@ -56,6 +60,7 @@ class Coefficients:
     cpx: FloatArray
     apy: FloatArray
     cpy: FloatArray
+    nl: FloatArray | None = None  # (nx, ny), nonlinear runs only
 
 
 @dataclass
@@ -87,6 +92,7 @@ class Workspace:
         self.gx = np.empty((nx - 1, ny))
         self.gy = np.empty((nx, max(ny - 1, 0)))
         self.div = np.empty((nx, ny))
+        self.factor = np.empty((nx, ny))
 
 
 StepFunction = Callable[[Fields, Coefficients, Workspace], None]
@@ -96,6 +102,13 @@ def step_numpy(f: Fields, k: Coefficients, w: Workspace) -> None:
     """Advance velocity then pressure by one time step (vectorised, in place)."""
     p = w.p
     np.add(f.px, f.py, out=p)
+    nl = k.nl
+    nonlinear = nl is not None
+    if nl is not None:
+        # 1 / (1 - nl p), from the pressure at the start of the step
+        np.multiply(nl, p, out=w.factor)
+        np.subtract(1.0, w.factor, out=w.factor)
+        np.reciprocal(w.factor, out=w.factor)
 
     gx = w.gx
     np.subtract(p[1:], p[:-1], out=gx)
@@ -115,11 +128,15 @@ def step_numpy(f: Fields, k: Coefficients, w: Workspace) -> None:
     d = w.div
     np.subtract(f.ux[1:], f.ux[:-1], out=d)
     d *= k.cpx
+    if nonlinear:
+        d *= w.factor
     f.px *= k.apx
     f.px -= d
 
     np.subtract(f.uy[:, 1:], f.uy[:, :-1], out=d)
     d *= k.cpy
+    if nonlinear:
+        d *= w.factor
     f.py *= k.apy
     f.py -= d
 
@@ -153,8 +170,48 @@ def _step_loops(
             py[i, j] = py[i, j] * apy[i, j] - (uy[i, j + 1] - uy[i, j]) * cpy[i, j]
 
 
+def _step_loops_nl(
+    px: FloatArray,
+    py: FloatArray,
+    ux: FloatArray,
+    uy: FloatArray,
+    aux: FloatArray,
+    cux: FloatArray,
+    auy: FloatArray,
+    cuy: FloatArray,
+    apx: FloatArray,
+    cpx: FloatArray,
+    apy: FloatArray,
+    cpy: FloatArray,
+    nl: FloatArray,
+    factor: FloatArray,
+) -> None:
+    nx, ny = px.shape
+    for i in range(nx):
+        for j in range(ny):
+            factor[i, j] = 1.0 / (1.0 - nl[i, j] * (px[i, j] + py[i, j]))
+    for i in range(nx - 1):
+        for j in range(ny):
+            g = (px[i + 1, j] + py[i + 1, j]) - (px[i, j] + py[i, j])
+            ux[i + 1, j] = ux[i + 1, j] * aux[i, j] - g * cux[i, j]
+    for i in range(nx):
+        for j in range(ny - 1):
+            g = (px[i, j + 1] + py[i, j + 1]) - (px[i, j] + py[i, j])
+            uy[i, j + 1] = uy[i, j + 1] * auy[i, j] - g * cuy[i, j]
+    for i in range(nx):
+        for j in range(ny):
+            px[i, j] = px[i, j] * apx[i, j] - (ux[i + 1, j] - ux[i, j]) * cpx[i, j] * factor[i, j]
+            py[i, j] = py[i, j] * apy[i, j] - (uy[i, j + 1] - uy[i, j]) * cpy[i, j] * factor[i, j]
+
+
 def step_naive(f: Fields, k: Coefficients, w: Workspace) -> None:
     """Reference implementation with explicit Python loops (for testing/benchmarks)."""
+    if k.nl is not None:
+        _step_loops_nl(
+            f.px, f.py, f.ux, f.uy, k.aux, k.cux, k.auy, k.cuy, k.apx, k.cpx, k.apy, k.cpy,
+            k.nl, w.factor,
+        )
+        return
     _step_loops(
         f.px, f.py, f.ux, f.uy, k.aux, k.cux, k.auy, k.cuy, k.apx, k.cpx, k.apy, k.cpy
     )
@@ -179,10 +236,37 @@ if NUMBA_AVAILABLE:
                 py[i, j] = py[i, j] * apy[i, j] - (uy[i, j + 1] - uy[i, j]) * cpy[i, j]
 
 
+    @njit(parallel=True, cache=False, fastmath=False)  # type: ignore[misc]
+    def _step_numba_nl_impl(px, py, ux, uy, aux, cux, auy, cuy, apx, cpx, apy, cpy, nl, factor):  # type: ignore[no-untyped-def]
+        nx, ny = px.shape
+        for i in prange(nx):
+            for j in range(ny):
+                factor[i, j] = 1.0 / (1.0 - nl[i, j] * (px[i, j] + py[i, j]))
+        for i in prange(nx - 1):
+            for j in range(ny):
+                g = (px[i + 1, j] + py[i + 1, j]) - (px[i, j] + py[i, j])
+                ux[i + 1, j] = ux[i + 1, j] * aux[i, j] - g * cux[i, j]
+        for i in prange(nx):
+            for j in range(ny - 1):
+                g = (px[i, j + 1] + py[i, j + 1]) - (px[i, j] + py[i, j])
+                uy[i, j + 1] = uy[i, j + 1] * auy[i, j] - g * cuy[i, j]
+        for i in prange(nx):
+            for j in range(ny):
+                fij = factor[i, j]
+                px[i, j] = px[i, j] * apx[i, j] - (ux[i + 1, j] - ux[i, j]) * cpx[i, j] * fij
+                py[i, j] = py[i, j] * apy[i, j] - (uy[i, j + 1] - uy[i, j]) * cpy[i, j] * fij
+
+
 def step_numba(f: Fields, k: Coefficients, w: Workspace) -> None:
     """Numba-compiled, multithreaded version of :func:`step_naive`."""
     if not NUMBA_AVAILABLE:
         raise RuntimeError("numba is not installed; pip install 'hifu-sim[numba]'")
+    if k.nl is not None:
+        _step_numba_nl_impl(
+            f.px, f.py, f.ux, f.uy, k.aux, k.cux, k.auy, k.cuy, k.apx, k.cpx, k.apy, k.cpy,
+            k.nl, w.factor,
+        )
+        return
     _step_numba_impl(
         f.px, f.py, f.ux, f.uy, k.aux, k.cux, k.auy, k.cuy, k.apx, k.cpx, k.apy, k.cpy
     )

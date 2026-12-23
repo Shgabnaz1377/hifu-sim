@@ -1,9 +1,13 @@
 """Finite-difference time-domain solver for 2D linear acoustics.
 
-Governing equations (linear, lossy, heterogeneous)::
+Governing equations (lossy, heterogeneous)::
 
     rho du/dt = -grad p
-    dp/dt     = -rho c^2 div u - eta p + S,      eta = 2 alpha c
+    dp/dt     = -rho c^2 div u / (1 - 2 beta p / (rho c^2)) - eta p + S,    eta = 2 alpha c
+
+The factor ``1 / (1 - 2 beta p / (rho c^2))`` is present only with ``nonlinear=True``;
+it makes the local wave speed ``c (1 + beta p / (rho c^2))``, the quadratic
+nonlinearity of the Westervelt equation for progressive waves (``beta = 1 + B/2A``).
 
 On a staggered grid (pressure at cell centres, velocity on faces) with leapfrog time
 stepping. The pressure is split into ``px + py`` so that a perfectly matched layer
@@ -24,6 +28,7 @@ from __future__ import annotations
 
 import math
 import time
+import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
@@ -43,8 +48,12 @@ class CWResult:
 
     ``amplitude`` and ``phase`` come from a lock-in (single-bin DFT) over whole periods
     at the drive frequency; ``peak_positive``/``peak_negative`` are the extreme
-    pressures seen at any time during the run. ``intensity`` is the time-averaged
-    plane-wave intensity ``|p|^2 / (2 rho c)`` [W/m^2].
+    pressures over the same recorded periods (steady state, so the start-up transient
+    of the ramp does not count). ``intensity`` is the time-averaged
+    plane-wave intensity ``<p^2> / (rho c)`` [W/m^2], averaged over the recorded periods
+    and so including any harmonics (for a pure sinusoid it equals
+    ``amplitude^2 / (2 rho c)``). ``harmonics[n - 1]`` is the amplitude at ``n f`` when
+    :meth:`Simulation.run_cw` was asked for harmonics (``harmonics[0] == amplitude``).
     """
 
     grid: Grid
@@ -60,6 +69,7 @@ class CWResult:
     elapsed: float
     backend: str
     extra: dict[str, float] = field(default_factory=dict)
+    harmonics: FloatArray | None = None
 
     @property
     def interior(self) -> tuple[slice, slice]:
@@ -93,6 +103,9 @@ class Simulation:
         Courant number ``c_max dt / dx``. Must be below ``1/sqrt(2)`` for ``dx == dy``.
     backend:
         ``"auto"``, ``"numpy"``, ``"numba"`` or ``"naive"``.
+    nonlinear:
+        Include quadratic nonlinearity with ``beta = medium.beta`` (``1 + B/2A``). Valid
+        only up to shock formation: the second-order scheme has no shock capturing.
     """
 
     def __init__(
@@ -104,6 +117,7 @@ class Simulation:
         cfl: float = 0.3,
         dt: float | None = None,
         backend: str = "auto",
+        nonlinear: bool = False,
     ) -> None:
         if medium.sound_speed.shape != grid.shape:
             raise ValueError(
@@ -112,6 +126,7 @@ class Simulation:
         self.grid = grid
         self.medium = medium
         self.frequency = float(frequency)
+        self.nonlinear = bool(nonlinear)
         self.pml = pml if pml is not None else PML()
         ny_layers = 1 if grid.axisymmetric else 2
         if 2 * self.pml.nx_cells >= grid.nx or (
@@ -180,9 +195,10 @@ class Simulation:
         def c64(arr: FloatArray) -> FloatArray:
             return np.ascontiguousarray(arr, dtype=np.float64)
 
+        nl = c64(2.0 * m.beta / bulk) if self.nonlinear else None
         return Coefficients(
             aux=c64(aux), cux=c64(cux), auy=c64(auy), cuy=c64(cuy),
-            apx=c64(apx), cpx=c64(cpx), apy=c64(apy), cpy=c64(cpy),
+            apx=c64(apx), cpx=c64(cpx), apy=c64(apy), cpy=c64(cpy), nl=nl,
         )
 
     def add_source(self, source: PressureSource) -> None:
@@ -293,14 +309,48 @@ class Simulation:
         periods = (ramp_cycles + record_periods) / self.frequency
         return periods + delay + 1.2 * transit
 
+    def _check_harmonic_resolution(self, harmonic_amps: FloatArray) -> None:
+        """Warn when a harmonic is strong but has fewer than 15 points per wavelength.
+
+        An under-resolved harmonic travels at the wrong numerical phase speed, so it
+        stops growing cumulatively: the run then *underestimates* the harmonics and the
+        waveform distortion rather than failing visibly.
+        """
+        sl = self.pml.interior(self.grid.shape, self.grid.axisymmetric)
+        fund = harmonic_amps[0][sl]
+        strong = fund > 0.1 * float(np.max(fund))
+        if not np.any(strong):
+            return
+        spacing = max(self.grid.dx, self.grid.spacing_y)
+        for n in range(2, harmonic_amps.shape[0] + 1):
+            ratio = float(np.max(harmonic_amps[n - 1][sl][strong] / fund[strong]))
+            ppw = self.medium.c_min / (n * self.frequency * spacing)
+            if ratio > 0.05 and ppw < 15.0:
+                warnings.warn(
+                    f"harmonic {n} reaches {100 * ratio:.0f} % of the fundamental but the "
+                    f"grid has only {ppw:.1f} points per wavelength at {n} f0, so harmonics "
+                    "and peak pressures are underestimated; refine the grid",
+                    RuntimeWarning,
+                    stacklevel=3,
+                )
+                return
+
     def run_cw(
         self,
         t_end: float | None = None,
         record_periods: int = 4,
         ramp_cycles: float = 3.0,
         progress: Callable[[int, int], None] | None = None,
+        harmonics: int = 1,
     ) -> CWResult:
-        """Run a continuous-wave simulation from rest and extract steady-state maps."""
+        """Run a continuous-wave simulation from rest and extract steady-state maps.
+
+        ``harmonics > 1`` also extracts the amplitudes at ``2 f ... harmonics * f``
+        (useful for nonlinear runs). The time step must resolve them: there should be
+        at least about 4 steps per period of the highest harmonic.
+        """
+        if harmonics < 1:
+            raise ValueError("harmonics must be >= 1")
         if not self.sources:
             raise RuntimeError("add a source before calling run_cw()")
         self.reset()
@@ -314,32 +364,39 @@ class Simulation:
         p = np.empty(shape)
         pmax = np.zeros(shape)
         pmin = np.zeros(shape)
-        acc_re = np.zeros(shape)
-        acc_im = np.zeros(shape)
+        acc_re = np.zeros((harmonics, *shape))
+        acc_im = np.zeros((harmonics, *shape))
+        acc_sq = np.zeros(shape)
         omega = 2.0 * math.pi * self.frequency
         start = time.perf_counter()
         for n in range(n_total):
             self.step()
-            np.add(self.fields.px, self.fields.py, out=p)
-            np.maximum(pmax, p, out=pmax)
-            np.minimum(pmin, p, out=pmin)
             if n >= n_total - n_record:
+                np.add(self.fields.px, self.fields.py, out=p)
+                np.maximum(pmax, p, out=pmax)
+                np.minimum(pmin, p, out=pmin)
                 phase = omega * self.time
-                acc_re += math.cos(phase) * p
-                acc_im -= math.sin(phase) * p
+                for h in range(harmonics):
+                    acc_re[h] += math.cos((h + 1) * phase) * p
+                    acc_im[h] -= math.sin((h + 1) * phase) * p
+                acc_sq += p * p
             if progress is not None and (n % 200 == 0 or n == n_total - 1):
                 progress(n + 1, n_total)
         elapsed = time.perf_counter() - start
 
         complex_amp = (acc_re + 1j * acc_im) * (2.0 / n_record)
-        amplitude = np.abs(complex_amp)
-        intensity = amplitude**2 / (2.0 * self.medium.density * self.medium.sound_speed)
+        harmonic_amps = np.abs(complex_amp)
+        if harmonics > 1:
+            self._check_harmonic_resolution(harmonic_amps)
+        amplitude = harmonic_amps[0]
+        mean_square = acc_sq / n_record
+        intensity = mean_square / (self.medium.density * self.medium.sound_speed)
         return CWResult(
             grid=self.grid,
             pml=self.pml,
             frequency=self.frequency,
             amplitude=amplitude,
-            phase=np.angle(complex_amp),
+            phase=np.angle(complex_amp[0]),
             peak_positive=pmax,
             peak_negative=pmin,
             intensity=intensity,
@@ -347,4 +404,5 @@ class Simulation:
             n_steps=n_total,
             elapsed=elapsed,
             backend=self.backend,
+            harmonics=harmonic_amps if harmonics > 1 else None,
         )

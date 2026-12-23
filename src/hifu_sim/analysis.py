@@ -135,7 +135,7 @@ def focal_metrics(result: CWResult, transducer: ArcTransducer) -> dict[str, floa
     i, j = g.index_of(fx, fy)
     peak = float(result.amplitude[i, j])
     tx, ty = transducer.target
-    return {
+    m = {
         "peak_x_m": fx,
         "peak_y_m": fy,
         "target_x_m": tx,
@@ -149,10 +149,18 @@ def focal_metrics(result: CWResult, transducer: ArcTransducer) -> dict[str, floa
         "peak_negative_Pa": float(np.min(result.peak_negative[result.interior])),
         "fwhm_axial_m": width_at_level(result.amplitude[:, j], g.dx),
         "fwhm_lateral_m": _lateral_width(result, i),
+        "peak_asymmetry": float(
+            np.max(result.peak_positive[result.interior])
+            / -np.min(result.peak_negative[result.interior])
+        ),
         "dt_s": result.dt,
         "n_steps": float(result.n_steps),
         "elapsed_s": result.elapsed,
     }
+    if result.harmonics is not None:
+        for n in range(2, result.harmonics.shape[0] + 1):
+            m[f"harmonic{n}_at_peak_rel"] = float(result.harmonics[n - 1, i, j] / peak)
+    return m
 
 
 def _lateral_width(result: CWResult, i: int) -> float:

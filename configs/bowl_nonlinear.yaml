@@ -1,0 +1,36 @@
+# The bowl of bowl_water.yaml driven 3x harder, with nonlinear propagation (B/A of
+# water = 5.2). The focal waveform steepens: energy moves into harmonics and the peak
+# positive pressure exceeds the peak negative one. The grid is refined to 30 points per
+# wavelength so that the 2nd and 3rd harmonics are resolved (hifu-sim warns otherwise).
+# Valid only below shock formation: there is no shock-capturing scheme.
+name: bowl_nonlinear
+description: Spherical bowl in water at 0.3 MPa surface pressure, nonlinear (3D axisymmetric).
+
+grid:
+  geometry: axisymmetric
+  size: [0.060, 0.026]
+  spacing: 5.0e-5
+
+pml:
+  thickness: 40
+
+medium:
+  background: water
+  regions: []
+
+source:
+  frequency: 1.0e6
+  amplitude: 3.0e5         # about 40 W
+  radius: 0.040
+  aperture_deg: 60
+  n_elements: 16
+  focus: [0.045, 0.0]
+
+simulation:
+  cfl: 0.3
+  record_cycles: 4
+  nonlinear: true
+  harmonics: 4
+
+thermal:
+  enabled: false

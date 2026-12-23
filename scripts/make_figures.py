@@ -226,6 +226,50 @@ def bowl_validation(metrics: dict[str, object]) -> None:
     plt.close(fig)
 
 
+def nonlinear_bowl(metrics: dict[str, object]) -> None:
+    """bowl_nonlinear.yaml: focal waveform and on-axis harmonics."""
+    cfg = load_config(ROOT / "configs" / "bowl_nonlinear.yaml")
+    setup = build(cfg)
+    sim = setup.simulation
+    res = sim.run_cw(record_periods=cfg.simulation.record_cycles,
+                     harmonics=cfg.simulation.harmonics)
+    m = focal_metrics(res, setup.transducer)
+    metrics["bowl_nonlinear"] = m
+    fx, fy = res.peak_location()
+    i, j = res.grid.index_of(fx, fy)
+    steps = round(2.0 / (sim.frequency * sim.dt)) + 1
+    t, trace = sim.record(steps, [int(np.ravel_multi_index((i, j), res.grid.shape))])
+    t_us = (t - t[0]) * 1e6
+    # the lock-in phase refers to absolute time: p1(t) = |p1| cos(omega t + phase)
+    linear = res.amplitude[i, j] * np.cos(2 * math.pi * sim.frequency * t + res.phase[i, j])
+    sl = res.interior
+    x = res.grid.x[sl[0]] * 1e3
+    assert res.harmonics is not None
+    with style():
+        fig, axes = plt.subplots(1, 2, figsize=(11, 3.8), constrained_layout=True)
+        ax = axes[0]
+        ax.plot(t_us, linear / 1e6, color=TEXT_2, lw=1.5, ls="--",
+                label="fundamental only")
+        ax.plot(t_us, trace[0] / 1e6, color=SERIES[0], label="nonlinear FDTD")
+        ax.axhline(0, color=GRID, lw=1)
+        ax.set_xlabel("time [µs]")
+        ax.set_ylabel("p [MPa]")
+        ax.set_title(f"Waveform at the focus: p+/|p-| = {m['peak_asymmetry']:.2f}",
+                     loc="left")
+        ax.legend(loc="lower right")
+        ax = axes[1]
+        for n in range(res.harmonics.shape[0]):
+            ax.plot(x, res.harmonics[n, sl[0], 0] / 1e6, color=SERIES[n],
+                    label=f"{n + 1} f0" if n else "f0")
+        ax.set_xlabel("axial x [mm]")
+        ax.set_ylabel("|p_n| [MPa]")
+        ax.set_title("Harmonics on the axis", loc="left")
+        ax.legend()
+        ax.grid(True, axis="y")
+    fig.savefig(FIG / "bowl_nonlinear.png")
+    plt.close(fig)
+
+
 def main() -> None:
     FIG.mkdir(parents=True, exist_ok=True)
     metrics: dict[str, object] = {}
@@ -237,6 +281,7 @@ def main() -> None:
         config_runs(metrics, Path(tmp))
         validation(metrics)
         bowl_validation(metrics)
+        nonlinear_bowl(metrics)
     (FIG / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
     print(json.dumps(metrics, indent=2))
 

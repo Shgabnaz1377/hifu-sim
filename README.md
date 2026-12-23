@@ -6,26 +6,27 @@
 
 **hifu-sim** simulates high-intensity focused ultrasound (HIFU) in heterogeneous tissue.
 It is a small, tested Python package. A finite-difference time-domain (FDTD) solver for
-the linear acoustic wave equation computes the pressure field of a focused transducer,
+the acoustic wave equation, linear or with quadratic (B/A) nonlinearity, computes the pressure field of a focused transducer,
 either a steerable arc array on a planar 2D grid or a real 3D spherical bowl (annular
 array) on an axisymmetric grid. A Pennes bioheat solver then turns the absorbed acoustic
 power into a temperature rise and a CEM43 thermal dose.
 
 ![Focusing in water: medium, instantaneous pressure and steady-state amplitude](docs/figures/water_focus.png)
 
-* **Physics:** linear acoustics with heterogeneous sound speed, density and attenuation
-  maps; split-field perfectly matched layer (PML); arc transducer with per-element delays
-  for steering; axisymmetric (3D) mode with spherical bowls and annular arrays; peak-pressure and intensity maps; Pennes bioheat equation and CEM43 dose.
+* **Physics:** linear or nonlinear (B/A) acoustics with heterogeneous sound speed, density,
+  attenuation and nonlinearity maps; harmonic extraction; split-field perfectly matched
+  layer (PML); arc transducer with per-element delays for steering; axisymmetric (3D) mode with spherical bowls and annular arrays;
+  peak-pressure and intensity maps; Pennes bioheat equation and CEM43 dose.
 * **Numerics:** staggered-grid leapfrog scheme (Yee/Virieux type), CFL-based time step,
   semi-implicit damping terms, and lock-in (single-bin DFT) extraction of steady-state
   amplitude and phase.
 * **Performance:** fully vectorised NumPy kernel with no temporaries in the hot loop, plus an
   optional multithreaded Numba kernel. If Numba is not installed, the code falls back to
   NumPy with a warning.
-* **Validation:** 102 pytest tests compare the solver with closed-form results: phase speed,
+* **Validation:** 116 pytest tests compare the solver with closed-form results: phase speed,
   absorption, reflection, cylindrical and spherical spreading, focal gain, focal width,
-  O'Neil's bowl solution, the Rayleigh integral, PML energy decay, the CFL bound, Pennes
-  and CEM43. The suite runs in 20 to 30 s.
+  O'Neil's bowl solution, the Rayleigh integral, the Fubini solution for harmonics, PML energy decay, the CFL bound, Pennes
+  and CEM43. The suite runs in 25 to 40 s.
 * **Tooling:** typed `src/` package, YAML configs, a `hifu-sim` CLI, two executed example
   notebooks, and CI running ruff, mypy and pytest on Python 3.11 and 3.12.
 
@@ -102,6 +103,31 @@ cylindrical operator, so temperatures and doses are those of a 3D focus.
 
 ![Spherical bowl vs O'Neil and the Rayleigh integral](docs/figures/bowl_validation.png)
 
+### Nonlinear propagation
+
+With `nonlinear=True` (`simulation.nonlinear: true`) the pressure equation becomes
+
+$$
+\frac{\partial p}{\partial t} = -\frac{\rho c^2\,\nabla\cdot\mathbf{u}}{1 - 2\beta p/(\rho c^2)} - \eta p + S,
+\qquad \beta = 1 + \frac{B}{2A},
+$$
+
+so the local wave speed is $c\,(1 + \beta p/\rho c^2)$: the quadratic nonlinearity of the
+Westervelt equation for progressive waves. Each material has a $B/A$ (water 5.2, soft
+tissue 6.6, fat 9.9). `run_cw(harmonics=N)` extracts the amplitudes at $f_0 \ldots N f_0$, and
+the intensity used for heating is $\langle p^2\rangle/(\rho c)$, which includes the harmonics.
+For a plane wave the harmonics follow Fubini's pre-shock solution
+$B_n = 2 J_n(n\sigma)/(n\sigma)$, $\sigma = x/x_{\text{shock}}$, which the tests check.
+
+The scheme has no shock capturing, so it is valid below shock formation, and the
+harmonics need resolving: an under-resolved harmonic travels at the wrong numerical speed
+and stops growing, so a coarse grid *underestimates* nonlinear effects instead of failing.
+`run_cw` warns when a harmonic above 5 % of the fundamental has fewer than 15 points per
+wavelength. For `bowl_nonlinear.yaml` the second harmonic at the focus is 0.064, 0.176 and
+0.196 of the fundamental at 15, 30 and 45 points per (fundamental) wavelength.
+
+![Nonlinear bowl: focal waveform and harmonics](docs/figures/bowl_nonlinear.png)
+
 ### Heating and thermal dose
 
 The temperature follows the Pennes bioheat equation, with perfusion $w_b$ and blood
@@ -159,6 +185,8 @@ on the grids used there.
 | Bowl focal gain | O'Neil maximum 22.68 (`bowl_water.yaml`, $kh$ = 22.45) | 22.63 (−0.2 %) |
 | Bowl on-axis curve | O'Neil (1949) | Mean error 3 to 4 % of the peak at 15 points per wavelength, halving at 30 (grid dispersion shifts the near-field fringes) |
 | Bowl focal plane | Rayleigh integral, direct quadrature | Main lobe within 3.5 %, −6 dB diameter within 4 % |
+| Fubini harmonics (`test_nonlinear.py`) | Plane wave, $p_0$ = 3 MPa, $\sigma$ = 0.2 to 0.8 | $B_1$ within 0.2 %, $B_2$ within 1.5 %, $B_3$ within 4 % |
+| Nonlinear linear limit | 1 kPa: same as the linear solver | Agrees to $10^{-4}$, no harmonics |
 | Axisymmetric heat | Heat conserved; 3D Gaussian spreading | Heat conserved to $10^{-9}$, variance within 2 % |
 | Pennes (`test_thermal.py`) | No losses: $\Delta T = Qt/\rho C$. Perfusion: $Q/(w_bc_b)\,(1-e^{-t/\tau})$. Diffusion: $\sigma^2 = \sigma_0^2 + 2\kappa t$ | Matches to $10^{-6}$, $10^{-3}$ and 3 %. Heat is conserved to 1 % |
 | CEM43 | 1 min at 43/44/46/42 °C gives 1/2/8/0.25 min | Exact |
@@ -180,6 +208,7 @@ a 40 mm aperture (F-number 1, 16 rings).
 | `bone_inclusion.yaml` (A = 0.6 MPa) | 2.36 MPa | −3.9 mm axial, +0.5 mm lateral | 9.5 × 1.7 mm | 61.1 °C (at the bone) | 2780 min | 9.6 s |
 | `bowl_water.yaml` (A = 0.1 MPa, 4.5 W) | 2.26 MPa (gain 22.6, O'Neil 22.7) | −1.7 mm axial | 12.7 × 2.0 mm | – | – | 2.6 s |
 | `bowl_tissue.yaml` (A = 0.15 MPa, 10 W) | 3.19 MPa | −2.2 mm axial | 12.2 × 2.0 mm | 61.2 °C | 3680 min | 2.2 s |
+| `bowl_nonlinear.yaml` (A = 0.3 MPa, 40 W, Δx = 0.05 mm) | 6.73 MPa at f0; p+ 8.16, p− −5.74 MPa | −1.1 mm axial | 13.2 × 2.1 mm | – | – | 20 s |
 
 The bowl runs were timed on a 4-core cloud machine; the others on the machine described
 under [Performance](#performance). With 10 W of acoustic power the 3D bowl reaches the
@@ -222,7 +251,9 @@ Python 3.12.10, NumPy 2.5.5 and Numba 0.68.1. Each value is the best of 3 runs.
 Vectorisation alone is worth two to three orders of magnitude. Numba's multithreading pays
 off from about 128² cells; below that, thread start-up costs more than it saves. End to end,
 a full `water.yaml` run (220 k cells, 3015 steps) takes 11 s with NumPy and 6 s with Numba.
-The remaining time goes to the per-step peak tracking and lock-in, which stay in NumPy.
+Peak pressures and the lock-in are accumulated only over the recorded steady-state
+periods, so the start-up transient neither costs time nor inflates the peaks; on a
+4-core cloud machine this cut a Numba `water.yaml` run from 5.8 s to 4.5 s.
 
 ## Installation
 
@@ -343,9 +374,10 @@ This is a teaching and research-prototype code, **not** a treatment-planning too
   mode gives true 3D bowl fields, but only for media and arrays that are rotationally
   symmetric about the axis: an off-axis bone inclusion becomes a ring, and annular
   arrays steer only along the axis. There is no full 3D solver.
-* **Linear acoustics.** There is no nonlinear propagation and no harmonic generation or
-  shock formation. At the MPa focal pressures of the tissue examples, real HIFU fields are
-  noticeably nonlinear, and nonlinear heating would be higher.
+* **Nonlinearity without shocks.** Nonlinear propagation is optional and valid only before
+  shock formation, and it needs fine grids (see above). Absorption is the same at every
+  harmonic, whereas tissue absorbs harmonics more strongly, so nonlinear heating
+  enhancement is underestimated.
 * **Fluid model.** Bone is treated as a fast, dense, lossy fluid. Shear waves and mode
   conversion are not modelled.
 * **Absorption.** A single frequency-independent damping term, evaluated at the drive

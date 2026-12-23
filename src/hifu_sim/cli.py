@@ -47,6 +47,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
           f"gain = {m['focal_gain']:.2f}")
     print(f"  -6 dB width: axial {m['fwhm_axial_m'] * 1e3:.2f} mm, "
           f"lateral {m['fwhm_lateral_m'] * 1e3:.2f} mm")
+    if "harmonic2_at_peak_rel" in m:
+        rel = ", ".join(
+            f"{k.removeprefix('harmonic').removesuffix('_at_peak_rel')}f: {v:.3f}"
+            for k, v in m.items() if k.startswith("harmonic")
+        )
+        print(f"  harmonics at the peak (relative to f0): {rel}; "
+              f"p+/|p-| = {m['peak_asymmetry']:.2f}")
     if "temperature_max_C" in m:
         print(f"  max temperature {m['temperature_max_C']:.2f} degC, "
               f"max CEM43 {m['cem43_max_min']:.3g} min")
@@ -64,7 +71,7 @@ def _cmd_info(_: argparse.Namespace) -> int:
     print("materials:")
     for m in MATERIALS.values():
         print(f"  {m.name:12s} c={m.sound_speed:6.0f} m/s  rho={m.density:6.0f} kg/m^3  "
-              f"alpha0={m.alpha0:g} dB/(cm MHz^{m.alpha_power:g})")
+              f"alpha0={m.alpha0:g} dB/(cm MHz^{m.alpha_power:g})  B/A={m.b_over_a:g}")
     return 0
 
 

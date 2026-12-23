@@ -100,3 +100,19 @@ def test_axisymmetric_config_needs_focus_on_axis():
     cfg = RunConfig.from_dict({"grid": {"geometry": "axisymmetric"}})  # default focus is off-axis
     with pytest.raises(ValueError, match="axis"):
         build(cfg, backend="numpy")
+
+
+def test_cli_nonlinear_run_reports_harmonics(tmp_path, capsys):
+    cfg = {**TINY, "name": "tinynl",
+           "simulation": {**TINY["simulation"], "nonlinear": True, "harmonics": 3},
+           "thermal": {"enabled": False}}
+    cfg_path = tmp_path / "nl.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    out = tmp_path / "out"
+    assert main(["run", str(cfg_path), "-o", str(out), "-q", "--no-plots"]) == 0
+    assert "harmonics at the peak" in capsys.readouterr().out
+    data = np.load(out / "tinynl.npz")
+    assert data["harmonic_amplitudes"].shape == (3, *data["sound_speed"].shape)
+    metrics = json.loads((out / "tinynl_metrics.json").read_text())["metrics"]
+    assert metrics["peak_asymmetry"] > 1.0
+    assert 0 < metrics["harmonic2_at_peak_rel"] < 0.5
