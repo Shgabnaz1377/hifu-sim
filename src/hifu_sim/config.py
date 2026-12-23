@@ -18,7 +18,7 @@ from .medium import Medium, Region
 from .pml import PML
 from .solver import CWResult, Simulation
 from .source import ArcTransducer, BowlTransducer
-from .thermal import BioheatSolver, ThermalResult, absorbed_power_density
+from .thermal import BioheatSolver, ThermalResult
 
 GEOMETRIES = ("planar", "axisymmetric")
 
@@ -78,6 +78,13 @@ class SolverConfig:
     nonlinear: bool = False
     harmonics: int = 1
     order: int = 4
+    absorption: str = "auto"  # "constant", "power_law", or "auto" (power_law if nonlinear)
+
+    @property
+    def absorption_model(self) -> str:
+        if self.absorption == "auto":
+            return "power_law" if self.nonlinear else "constant"
+        return self.absorption
 
 
 @dataclass
@@ -143,7 +150,8 @@ class RunConfig:
 
         sim = _take(
             d, "simulation",
-            {"cfl", "record_cycles", "backend", "t_end", "nonlinear", "harmonics", "order"},
+            {"cfl", "record_cycles", "backend", "t_end", "nonlinear", "harmonics", "order",
+             "absorption"},
         )
         solver = SolverConfig(
             cfl=float(sim.get("cfl", SolverConfig.cfl)),
@@ -153,6 +161,7 @@ class RunConfig:
             nonlinear=bool(sim.get("nonlinear", False)),
             harmonics=int(sim.get("harmonics", 3 if sim.get("nonlinear") else 1)),
             order=int(sim.get("order", SolverConfig.order)),
+            absorption=str(sim.get("absorption", SolverConfig.absorption)),
         )
 
         th = _take(d, "thermal", {"enabled", "heating_time", "cooling_time", "initial_temperature"})
@@ -227,6 +236,7 @@ def build(config: RunConfig, backend: str | None = None) -> Setup:
         backend=backend or config.simulation.backend,
         nonlinear=config.simulation.nonlinear,
         order=config.simulation.order,
+        absorption=config.simulation.absorption_model,
     )
     i, j = np.unravel_index(transducer.to_source(grid, 1.0).indices, grid.shape)
     c0 = float(np.median(medium.sound_speed[i, j]))
@@ -312,7 +322,7 @@ def run(
 
     do_thermal = config.thermal.enabled if thermal is None else thermal
     thermal_result: ThermalResult | None = None
-    q = absorbed_power_density(setup.medium.alpha, acoustic.intensity)
+    q = setup.simulation.heat_source(acoustic)
     if do_thermal:
         q_interior = np.zeros_like(q)
         q_interior[acoustic.interior] = q[acoustic.interior]

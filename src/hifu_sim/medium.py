@@ -148,6 +148,7 @@ class Medium:
     labels: np.ndarray = field(repr=False)
     material_names: list[str] = field(default_factory=list)
     nonlinearity: FloatArray | None = None  # beta = 1 + B/2A per cell (None: water-like 3.6)
+    alpha_power: FloatArray | None = None  # power-law exponent y per cell (None: 1.0)
 
     def __post_init__(self) -> None:
         shape = self.sound_speed.shape
@@ -162,6 +163,10 @@ class Medium:
             self.nonlinearity = np.full(shape, 1.0 + 0.5 * 5.2)
         elif self.nonlinearity.shape != shape:
             raise ValueError(f"nonlinearity has shape {self.nonlinearity.shape}, expected {shape}")
+        if self.alpha_power is None:
+            self.alpha_power = np.ones(shape)
+        elif self.alpha_power.shape != shape:
+            raise ValueError(f"alpha_power has shape {self.alpha_power.shape}, expected {shape}")
 
     @property
     def beta(self) -> FloatArray:
@@ -195,11 +200,13 @@ class Medium:
         density: float,
         alpha: float = 0.0,
         nonlinearity: float = 3.6,
+        alpha_power: float = 1.0,
     ) -> Medium:
         """Uniform acoustic medium with attenuation ``alpha`` given directly in Np/m.
 
         ``nonlinearity`` is ``beta = 1 + B/2A`` (3.6 for water); it matters only for
-        nonlinear simulations.
+        nonlinear simulations. ``alpha_power`` is the power-law exponent ``y`` of the
+        attenuation, used only by ``Simulation(absorption="power_law")``.
         """
         full = np.full(grid.shape, 1.0)
         return cls(
@@ -212,6 +219,7 @@ class Medium:
             labels=np.zeros(grid.shape, dtype=np.int16),
             material_names=["custom"],
             nonlinearity=full * nonlinearity,
+            alpha_power=full * alpha_power,
         )
 
     @classmethod
@@ -246,4 +254,5 @@ class Medium:
             labels=labels,
             material_names=[m.name for m in mats],
             nonlinearity=np.array([m.nonlinearity for m in mats])[labels],
+            alpha_power=np.array([m.alpha_power for m in mats])[labels],
         )
