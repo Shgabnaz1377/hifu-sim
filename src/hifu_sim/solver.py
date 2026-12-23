@@ -366,6 +366,13 @@ class Simulation:
         ``harmonics > 1`` also extracts the amplitudes at ``2 f ... harmonics * f``
         (useful for nonlinear runs). The time step must resolve them: there should be
         at least about 4 steps per period of the highest harmonic.
+
+        Steady state is checked by comparing the fundamental from the first and second
+        halves of the recorded periods (``record_periods >= 2``). The largest change,
+        relative to the peak amplitude, is stored in ``result.extra["steady_state_change"]``
+        and a :class:`RuntimeWarning` is raised above 2 %: the run was too short (for
+        example because of slow reverberation between strong reflectors), so pass a
+        larger ``t_end``.
         """
         if harmonics < 1:
             raise ValueError("harmonics must be >= 1")
@@ -377,6 +384,7 @@ class Simulation:
         steps_per_period = round(1.0 / (self.frequency * self.dt))
         n_record = record_periods * steps_per_period
         n_total = max(math.ceil(t_end / self.dt), n_record + 1)
+        n_half = (record_periods // 2) * steps_per_period
 
         shape = self.grid.shape
         p = np.empty(shape)
@@ -385,6 +393,8 @@ class Simulation:
         acc_re = np.zeros((harmonics, *shape))
         acc_im = np.zeros((harmonics, *shape))
         acc_sq = np.zeros(shape)
+        half_re = np.zeros(shape)
+        half_im = np.zeros(shape)
         omega = 2.0 * math.pi * self.frequency
         start = time.perf_counter()
         for n in range(n_total):
@@ -398,6 +408,9 @@ class Simulation:
                     acc_re[h] += math.cos((h + 1) * phase) * p
                     acc_im[h] -= math.sin((h + 1) * phase) * p
                 acc_sq += p * p
+                if n < n_total - n_record + n_half:
+                    half_re += math.cos(phase) * p
+                    half_im -= math.sin(phase) * p
             if progress is not None and (n % 200 == 0 or n == n_total - 1):
                 progress(n + 1, n_total)
         elapsed = time.perf_counter() - start
@@ -407,6 +420,25 @@ class Simulation:
         if harmonics > 1:
             self._check_harmonic_resolution(harmonic_amps)
         amplitude = harmonic_amps[0]
+        extra: dict[str, float] = {}
+        if n_half > 0:
+            first = np.hypot(half_re, half_im) * (2.0 / n_half)
+            second = np.hypot(acc_re[0] - half_re, acc_im[0] - half_im) * (
+                2.0 / (n_record - n_half)
+            )
+            sl = self.pml.interior(shape, self.grid.axisymmetric)
+            peak = float(np.max(amplitude[sl]))
+            if peak > 0:
+                change = float(np.max(np.abs(second[sl] - first[sl]))) / peak
+                extra["steady_state_change"] = change
+                if change > 0.02:
+                    warnings.warn(
+                        f"the field is not in steady state: the amplitude still changes by "
+                        f"{100 * change:.1f} % of the peak within the recorded periods; "
+                        "increase t_end",
+                        RuntimeWarning,
+                        stacklevel=2,
+                    )
         mean_square = acc_sq / n_record
         intensity = mean_square / (self.medium.density * self.medium.sound_speed)
         return CWResult(
@@ -422,5 +454,6 @@ class Simulation:
             n_steps=n_total,
             elapsed=elapsed,
             backend=self.backend,
+            extra=extra,
             harmonics=harmonic_amps if harmonics > 1 else None,
         )

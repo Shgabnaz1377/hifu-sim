@@ -57,7 +57,10 @@ def test_cli_run_writes_outputs(tmp_path, capsys):
     assert data["temperature_max"].max() > 37.0
     metrics = json.loads((out / "tiny_metrics.json").read_text())["metrics"]
     assert metrics["peak_amplitude_Pa"] > 3.0e5
-    assert "peak |p|" in capsys.readouterr().out
+    out_text = capsys.readouterr().out
+    assert "peak |p|" in out_text
+    assert "steady state" in out_text
+    assert "lesion" in out_text
 
 
 def test_cli_info(capsys):

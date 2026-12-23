@@ -47,6 +47,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
           f"gain = {m['focal_gain']:.2f}")
     print(f"  -6 dB width: axial {m['fwhm_axial_m'] * 1e3:.2f} mm, "
           f"lateral {m['fwhm_lateral_m'] * 1e3:.2f} mm")
+    drift = result.acoustic.extra.get("steady_state_change")
+    if drift is not None:
+        print(f"  steady state: amplitude drift {100 * drift:.2g} % of peak over the "
+              "recorded periods")
     if "harmonic2_at_peak_rel" in m:
         rel = ", ".join(
             f"{k.removeprefix('harmonic').removesuffix('_at_peak_rel')}f: {v:.3f}"
@@ -57,6 +61,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if "temperature_max_C" in m:
         print(f"  max temperature {m['temperature_max_C']:.2f} degC, "
               f"max CEM43 {m['cem43_max_min']:.3g} min")
+        if m.get("lesion_length_m", 0.0) > 0:
+            size = (f"{m['lesion_volume_m3'] * 1e9:.3g} mm^3" if "lesion_volume_m3" in m
+                    else f"{m['lesion_area_m2'] * 1e6:.3g} mm^2")
+            print(f"  lesion (CEM43 >= 240 min): {m['lesion_length_m'] * 1e3:.1f} x "
+                  f"{m['lesion_width_m'] * 1e3:.1f} mm, {size}")
+        else:
+            print("  no cell reached the 240 CEM43 lesion threshold")
     for path in result.files:
         print(f"  wrote {path}")
     return 0

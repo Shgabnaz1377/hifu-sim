@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -11,7 +12,7 @@ from typing import Any
 import numpy as np
 import yaml
 
-from .analysis import focal_metrics
+from .analysis import focal_metrics, lesion_metrics
 from .grid import Grid
 from .medium import Medium, Region
 from .pml import PML
@@ -230,7 +231,52 @@ def build(config: RunConfig, backend: str | None = None) -> Setup:
     i, j = np.unravel_index(transducer.to_source(grid, 1.0).indices, grid.shape)
     c0 = float(np.median(medium.sound_speed[i, j]))
     sim.add_source(transducer.to_source(grid, c0))
-    return Setup(grid, medium, pml, transducer, sim)
+    setup = Setup(grid, medium, pml, transducer, sim)
+    for message in check_setup(setup):
+        warnings.warn(message, UserWarning, stacklevel=2)
+    return setup
+
+
+#: Fewest grid points per wavelength (at the slowest sound speed) before a warning.
+MIN_POINTS_PER_WAVELENGTH = {2: 12.0, 4: 6.0}
+
+
+def check_setup(setup: Setup) -> list[str]:
+    """Plausibility checks of a built set-up; returns human-readable warnings.
+
+    * grid resolution against the stencil's needs (points per wavelength),
+    * the steering target lying outside the grid or inside the PML,
+    * element pitch above half a wavelength on a steered arc (grating lobes).
+    """
+    out: list[str] = []
+    sim, grid, tr = setup.simulation, setup.grid, setup.transducer
+    spacing = max(grid.dx, grid.spacing_y)
+    ppw = setup.medium.c_min / (tr.frequency * spacing)
+    need = MIN_POINTS_PER_WAVELENGTH[sim.order]
+    if ppw < need:
+        out.append(
+            f"only {ppw:.1f} grid points per wavelength in the slowest material "
+            f"(order-{sim.order} stencil wants at least {need:.0f}); reduce grid.spacing"
+        )
+    tx, ty = tr.target
+    lx, ly = grid.size
+    ax = setup.pml.nx_cells * grid.dx
+    ay = setup.pml.ny_cells * grid.spacing_y
+    y_lo = 0.0 if grid.axisymmetric else ay
+    if not (ax <= tx <= lx - ax and y_lo <= ty <= ly - ay):
+        out.append(
+            f"the focus/steering target ({tx * 1e3:.1f}, {ty * 1e3:.1f}) mm lies outside the "
+            "simulated region or inside the PML"
+        )
+    if not grid.axisymmetric and any(s != 0.0 for s in tr.steer):
+        pitch = tr.arc_length() / tr.n_elements
+        half_wavelength = 0.5 * setup.medium.c_min / tr.frequency
+        if pitch > half_wavelength:
+            out.append(
+                f"element pitch {pitch * 1e3:.2f} mm exceeds half a wavelength "
+                f"({half_wavelength * 1e3:.2f} mm): steering can create grating lobes"
+            )
+    return out
 
 
 @dataclass
@@ -279,6 +325,7 @@ def run(
         )
         metrics["temperature_max_C"] = float(np.max(thermal_result.temperature_max))
         metrics["cem43_max_min"] = float(np.max(thermal_result.cem43))
+        metrics.update(lesion_metrics(setup.grid, thermal_result.cem43, region=acoustic.interior))
         metrics["thermal_dt_s"] = thermal_result.dt
 
     files: list[Path] = []
