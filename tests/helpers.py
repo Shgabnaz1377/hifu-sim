@@ -26,6 +26,7 @@ def plane_wave_run(
     dx: float = 1e-4,
     receivers_mm: tuple[float, ...] = (15.0, 35.0),
     amplitude: float = 1e3,
+    order: int = 4,
 ) -> tuple[np.ndarray, float, float]:
     """1D-like CW plane wave: 2 lateral cells between rigid walls, PML only along x.
 
@@ -35,7 +36,7 @@ def plane_wave_run(
     grid = Grid(nx=500, ny=2, dx=dx)
     medium = Medium.uniform(grid, c, rho, alpha)
     sim = Simulation(grid, medium, frequency, pml=PML(40, thickness_y=0), cfl=0.3,
-                     backend="numpy")
+                     backend="numpy", order=order)
     sim.add_source(plane_source(grid, 5e-3, amplitude, cw_waveform(frequency, 3)))
     idx = [np.ravel_multi_index(grid.index_of(r * 1e-3, 0.0), grid.shape) for r in receivers_mm]
     t_end = 3 / frequency + 1.3 * grid.size[0] / c + 6 / frequency

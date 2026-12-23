@@ -59,7 +59,9 @@ def test_arc_geometry_and_rasterisation():
     src = tr.to_source(grid, 1500.0)
     # weights add up to the arc length measured in cells
     assert src.weights.sum() == pytest.approx(tr.arc_length() / grid.dx, rel=1e-3)
-    np.testing.assert_allclose(src.delays, 0.0, atol=1e-15)  # no steering: all in phase
+    # no steering: only the sub-cell corrections, each within a cell diagonal's travel time
+    assert np.all(src.delays >= 0) and np.all(src.delays <= math.sqrt(2) * grid.dx / 1500.0)
+    np.testing.assert_allclose(tr.to_source(grid, 1500.0, subcell=False).delays, 0.0, atol=1e-15)
     assert set(np.unique(src.element_ids)) == set(range(tr.n_elements))
 
 

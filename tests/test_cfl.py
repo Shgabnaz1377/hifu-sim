@@ -49,13 +49,14 @@ def test_cfl_uses_fastest_sound_speed():
     assert 3000.0 * sim.dt / 1e-4 <= 0.3 + 1e-12
 
 
-def _growth(courant_fraction: float, steps: int = 400) -> float:
+def _growth(courant_fraction: float, order: int, steps: int = 400) -> float:
     """Max |p| after ``steps`` relative to the start, rigid lossless box, noisy start."""
     grid = Grid(48, 48, 1e-4)
     medium = Medium.uniform(grid, 1500.0, 1000.0)
-    dt = courant_fraction * cfl_limit(grid.dx) * grid.dx / 1500.0
-    sim = Simulation(grid, medium, 1e6, pml=PML(0), dt=min(dt, 0.999 * cfl_limit(grid.dx)
-                                                           * grid.dx / 1500.0))
+    limit = cfl_limit(grid.dx, order=order)
+    dt = courant_fraction * limit * grid.dx / 1500.0
+    sim = Simulation(grid, medium, 1e6, pml=PML(0), order=order,
+                     dt=min(dt, 0.999 * limit * grid.dx / 1500.0))
     if courant_fraction >= 1.0:
         # bypass the guard on purpose to show that the bound is sharp
         sim.dt = dt
@@ -66,6 +67,13 @@ def _growth(courant_fraction: float, steps: int = 400) -> float:
     return float(np.abs(sim.pressure).max() / np.abs(p0).max())
 
 
-def test_stability_bound_is_sharp():
-    assert _growth(0.98) < 5.0
-    assert _growth(1.03) > 1e6
+@pytest.mark.parametrize("order", [2, 4])
+def test_stability_bound_is_sharp(order):
+    assert _growth(0.98, order) < 5.0
+    assert _growth(1.03, order) > 1e6
+
+
+def test_fourth_order_limit():
+    assert cfl_limit(1e-4, order=4) == pytest.approx(6 / (7 * math.sqrt(2)))
+    with pytest.raises(ValueError):
+        cfl_limit(1e-4, order=3)

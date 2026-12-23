@@ -76,6 +76,7 @@ class SolverConfig:
     t_end: float | None = None
     nonlinear: bool = False
     harmonics: int = 1
+    order: int = 4
 
 
 @dataclass
@@ -141,7 +142,7 @@ class RunConfig:
 
         sim = _take(
             d, "simulation",
-            {"cfl", "record_cycles", "backend", "t_end", "nonlinear", "harmonics"},
+            {"cfl", "record_cycles", "backend", "t_end", "nonlinear", "harmonics", "order"},
         )
         solver = SolverConfig(
             cfl=float(sim.get("cfl", SolverConfig.cfl)),
@@ -150,6 +151,7 @@ class RunConfig:
             t_end=None if sim.get("t_end") is None else float(sim["t_end"]),
             nonlinear=bool(sim.get("nonlinear", False)),
             harmonics=int(sim.get("harmonics", 3 if sim.get("nonlinear") else 1)),
+            order=int(sim.get("order", SolverConfig.order)),
         )
 
         th = _take(d, "thermal", {"enabled", "heating_time", "cooling_time", "initial_temperature"})
@@ -223,6 +225,7 @@ def build(config: RunConfig, backend: str | None = None) -> Setup:
         grid, medium, f0, pml=pml, cfl=config.simulation.cfl,
         backend=backend or config.simulation.backend,
         nonlinear=config.simulation.nonlinear,
+        order=config.simulation.order,
     )
     i, j = np.unravel_index(transducer.to_source(grid, 1.0).indices, grid.shape)
     c0 = float(np.median(medium.sound_speed[i, j]))

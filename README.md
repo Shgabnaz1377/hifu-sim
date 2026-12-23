@@ -15,18 +15,20 @@ power into a temperature rise and a CEM43 thermal dose.
 
 * **Physics:** linear or nonlinear (B/A) acoustics with heterogeneous sound speed, density,
   attenuation and nonlinearity maps; harmonic extraction; split-field perfectly matched
-  layer (PML); arc transducer with per-element delays for steering; axisymmetric (3D) mode with spherical bowls and annular arrays;
-  peak-pressure and intensity maps; Pennes bioheat equation and CEM43 dose.
-* **Numerics:** staggered-grid leapfrog scheme (Yee/Virieux type), CFL-based time step,
-  semi-implicit damping terms, and lock-in (single-bin DFT) extraction of steady-state
-  amplitude and phase.
+  layer (PML); arc transducer with per-element delays for steering; axisymmetric (3D) mode
+  with spherical bowls and annular arrays; peak-pressure and intensity maps; Pennes bioheat
+  equation and CEM43 dose.
+* **Numerics:** staggered-grid leapfrog scheme (Yee/Virieux type), fourth order in space by
+  default (second order available), CFL-based time step, semi-implicit damping terms,
+  sub-cell placement of curved sources, and lock-in (single-bin DFT) extraction of
+  steady-state amplitude, phase and harmonics.
 * **Performance:** fully vectorised NumPy kernel with no temporaries in the hot loop, plus an
   optional multithreaded Numba kernel. If Numba is not installed, the code falls back to
   NumPy with a warning.
-* **Validation:** 116 pytest tests compare the solver with closed-form results: phase speed,
+* **Validation:** 129 pytest tests compare the solver with closed-form results: phase speed,
   absorption, reflection, cylindrical and spherical spreading, focal gain, focal width,
   O'Neil's bowl solution, the Rayleigh integral, the Fubini solution for harmonics, PML energy decay, the CFL bound, Pennes
-  and CEM43. The suite runs in 25 to 40 s.
+  and CEM43. The suite runs in 40 to 60 s.
 * **Tooling:** typed `src/` package, YAML configs, a `hifu-sim` CLI, two executed example
   notebooks, and CI running ruff, mypy and pytest on Python 3.11 and 3.12.
 
@@ -122,9 +124,17 @@ $B_n = 2 J_n(n\sigma)/(n\sigma)$, $\sigma = x/x_{\text{shock}}$, which the tests
 The scheme has no shock capturing, so it is valid below shock formation, and the
 harmonics need resolving: an under-resolved harmonic travels at the wrong numerical speed
 and stops growing, so a coarse grid *underestimates* nonlinear effects instead of failing.
-`run_cw` warns when a harmonic above 5 % of the fundamental has fewer than 15 points per
-wavelength. For `bowl_nonlinear.yaml` the second harmonic at the focus is 0.064, 0.176 and
-0.196 of the fundamental at 15, 30 and 45 points per (fundamental) wavelength.
+`run_cw` warns when a harmonic above 5 % of the fundamental has fewer than 8 points per
+wavelength (15 with the second-order stencil). Convergence of the focal harmonics of
+`bowl_nonlinear.yaml`, relative to the fundamental:
+
+| Stencil, Δx (points per wavelength at f0) | 2 f0 | 3 f0 | 4 f0 | p+/\|p−\| |
+|---|---|---|---|---|
+| 4th order, 0.10 mm (15), warns | 0.211 | 0.054 | 0.011 | 1.45 |
+| 4th order, 0.05 mm (30), the config | 0.209 | 0.059 | 0.019 | 1.46 |
+| 4th order, 0.033 mm (45) | 0.208 | 0.058 | 0.018 | 1.46 |
+| 2nd order, 0.10 mm (15), warns | 0.064 | 0.004 | 0.000 | 1.12 |
+| 2nd order, 0.05 mm (30) | 0.176 | 0.030 | 0.005 | 1.42 |
 
 ![Nonlinear bowl: focal waveform and harmonics](docs/figures/bowl_nonlinear.png)
 
@@ -151,17 +161,29 @@ A dose of 240 min is the threshold commonly used for thermal necrosis in soft ti
 | Item | Choice |
 |---|---|
 | Grid | Uniform Cartesian. $p$ sits at cell centres and $u_x, u_y$ on cell faces (staggered). Densities on faces are arithmetic means. |
-| Time stepping | Leapfrog, second order in time and space |
-| Stability | $c_{\max}\,\Delta t\,\sqrt{\Delta x^{-2}+\Delta y^{-2}} \le 1$, i.e. Courant number $< 1/\sqrt2$ for square cells (default 0.3). $\Delta t$ is snapped to a whole number of steps per period. |
+| Spatial differences | Fourth order by default (Levander 1988): $\partial_x f \approx [\tfrac98(f_{i+1}-f_i) - \tfrac1{24}(f_{i+2}-f_{i-1})]/\Delta x$, with mirror-image ghost values at walls and on the axis. `order=2` gives the classic two-point stencil. |
+| Time stepping | Leapfrog, second order in time |
+| Stability | $c_{\max}\,\Delta t\,\sqrt{\Delta x^{-2}+\Delta y^{-2}}\,s \le 1$ with stencil norm $s$ = 7/6 (fourth order) or 1 (second order), i.e. Courant number $< 0.606$ or $< 0.707$ for square cells (default 0.3). $\Delta t$ is snapped to a whole number of steps per period. |
 | Absorbing boundary | Split-field PML, $p = p_x + p_y$, with $\sigma(d) = \sigma_{\max}(d/L)^3$ and $\sigma_{\max} = 4c\ln(1/R_0)/(2L)$. The PML sits inside the grid, 20 cells by default. |
 | Damping terms | Crank–Nicolson on the decay terms, $a = (1-\sigma\Delta t/2)/(1+\sigma\Delta t/2)$. This is unconditionally stable for any $\sigma$ or $\eta$. |
-| Source | Arc rasterised at $\Delta x/8$, with cell weights equal to the arc length inside the cell. Includes a $\cos(k\Delta x/2)$ correction for the discrete source response. |
+| Source | Arc or bowl rasterised at $\Delta x/8$, with cell weights equal to the arc length inside the cell and a sub-cell delay that moves each cell's emission back onto the true curve (without it, half-cell position errors cost about $(k\Delta x)^2/24$ of focal gain). Includes the discrete source-response correction $K'(k)$: $\cos(k\Delta x/2)$ at second order, $\tfrac98\cos(k\Delta x/2) - \tfrac18\cos(3k\Delta x/2)$ at fourth. |
 | Steady state | Raised-cosine ramp, then a run of about 1.2 domain-diagonal transit times, then a lock-in over 4 whole periods |
 | Thermal | Explicit finite-volume scheme with harmonic-mean face conductivities and Dirichlet $T = T_0$ on the outer boundary. $\Delta t$ comes from the diffusion and perfusion stability limit. |
 
-Because the scheme is second order, it needs about 15 points per wavelength for
-sub-percent phase-speed errors. The tests check this against the scheme's own discrete
-dispersion relation $\sin(\omega\Delta t/2) = C\,\sin(k\Delta x/2)$.
+Plane-wave phase-speed error at 1 MHz in water against points per wavelength (PPW):
+
+| PPW | 15 | 10 | 8 | 6 |
+|---|---|---|---|---|
+| 2nd order | −0.67 % | −1.55 % | −2.46 % | wraps |
+| 4th order | +0.05 % | +0.07 % | +0.05 % | −0.12 % |
+
+So the fourth-order stencil at 6 to 8 PPW beats the second-order one at 15, and at 15 PPW
+it is limited by the time step, not by space. With Numba a fourth-order step costs about
+1.2× a second-order one (NumPy about 2×). The tests check both stencils against their own
+discrete dispersion relation, $\sin(\omega\Delta t/2)/C = \sum_m a_m \sin((2m-1)k\Delta x/2)$.
+One case favours the second-order stencil: a single-cell point source sitting *on* the
+symmetry axis comes out about 8 % weak at fourth order, because the axis ghosts are chosen
+to be accurate for smooth fields. Extended sources such as bowls are unaffected.
 
 ## Validation
 
@@ -170,27 +192,27 @@ on the grids used there.
 
 | Check | Expectation | Result |
 |---|---|---|
-| CFL bound (`test_cfl.py`) | Stable at 0.98× the von Neumann limit, unstable at 1.03× | Bounded vs growth > 10⁶; invalid Courant numbers and `dt` values are rejected |
+| CFL bound (`test_cfl.py`) | Stable at 0.98× the von Neumann limit, unstable at 1.03×, for both stencils | Bounded vs growth > 10⁶; invalid Courant numbers and `dt` values are rejected |
 | PML energy decay (`test_pml.py`) | A Gaussian pulse leaves a 160² box | $E/E_0 = 9\times10^{-7}$ after 40 µs. A rigid box keeps $E/E_0 = 1.01$ |
-| Plane-wave speed (`test_plane_wave.py`) | $c$ = 1500 and 2500 m/s, 15 points per wavelength | −0.67 % and −0.24 %, identical (to 5×10⁻⁴) to the discrete dispersion relation |
-| Plane-wave amplitude | $A$ = 1000 Pa | 1000.3 Pa |
-| Absorption, $\alpha$ = 20 Np/m | $e^{-\alpha\,\Delta x}$ = 0.670 over 20 mm | 0.665 (−0.8 %) |
-| Water to bone-like interface | $R = (Z_2-Z_1)/(Z_2+Z_1)$ = 0.551, $T$ = 1.551 | 0.559, 1.559 |
-| 2D point source (`test_analytic.py`) | $\lvert p\rvert = A\,\Delta x\sqrt{k/(2\pi r)}$ (Hankel far field) | Within 3 % at 3 to 7 mm in four directions; max error 1.2 % for r ≥ 3 mm |
-| Focal gain (`test_focus.py`) | $L/\sqrt{\lambda R}$ = 4.28 | 4.19 (−2.0 %) at the geometric focus |
-| Focal width | −6 dB width of $\lvert\int e^{iky\sin\varphi}d\varphi\rvert$ | Within 5 % |
-| Focal position | Peak near the geometric focus | On axis. The peak sits 1.05 mm in front of the focus (expected focal shift) |
-| Steering | +3 mm lateral target | Peak within 2 cells of the target, gain drops slightly |
-| 3D point source (`test_axisymmetric.py`) | $\lvert p\rvert = k A\,\Delta r^2/(2r)$ (spherical spreading) | Within 3 % along, across and diagonal to the axis; exact $1/r$ decay |
-| Bowl focal gain | O'Neil maximum 22.68 (`bowl_water.yaml`, $kh$ = 22.45) | 22.63 (−0.2 %) |
-| Bowl on-axis curve | O'Neil (1949) | Mean error 3 to 4 % of the peak at 15 points per wavelength, halving at 30 (grid dispersion shifts the near-field fringes) |
-| Bowl focal plane | Rayleigh integral, direct quadrature | Main lobe within 3.5 %, −6 dB diameter within 4 % |
-| Fubini harmonics (`test_nonlinear.py`) | Plane wave, $p_0$ = 3 MPa, $\sigma$ = 0.2 to 0.8 | $B_1$ within 0.2 %, $B_2$ within 1.5 %, $B_3$ within 4 % |
+| Plane-wave speed (`test_plane_wave.py`) | $c$ = 1500 and 2500 m/s, 15 points per wavelength | +0.05 % and +0.02 % (2nd order: −0.67 % and −0.24 %), identical (to 10⁻⁷) to the discrete dispersion relation |
+| Plane-wave amplitude | $A$ = 1000 Pa | 1000.0 Pa (within 2×10⁻⁵) |
+| Absorption, $\alpha$ = 20 Np/m | $e^{-\alpha\,\Delta x}$ = 0.6703 over 20 mm | 0.6707 (+0.05 %) |
+| Water to bone-like interface | $R = (Z_2-Z_1)/(Z_2+Z_1)$ = 0.551, $T$ = 1.551 | 0.5515, 1.5513 |
+| 2D point source (`test_analytic.py`) | $\lvert p\rvert = A\,\Delta x\sqrt{k/(2\pi r)}$ (Hankel far field) | Within 0.11 % at 3 to 7 mm in four directions (2nd order: 1.2 %) |
+| Focal gain (`test_focus.py`) | $L/\sqrt{\lambda R}$ = 4.28 | 4.26 (−0.4 %) at the geometric focus |
+| Focal width | −6 dB width of $\lvert\int e^{iky\sin\varphi}d\varphi\rvert$ | Within 0.5 % |
+| Focal position | Peak near the geometric focus | On axis. The peak sits 0.65 mm in front of the focus (expected focal shift) |
+| Steering | +3 mm lateral target | Peak within half a cell of the target; gain drops 1.2 % |
+| 3D point source (`test_axisymmetric.py`) | $\lvert p\rvert = k A\,\Delta r^2/(2r)$ (spherical spreading, 2nd order) | Within 1.6 % along, across and diagonal to the axis; exact $1/r$ decay |
+| Bowl focal gain | O'Neil maximum 22.68 (`bowl_water.yaml`, $kh$ = 22.45) | 22.62 (−0.3 %) |
+| Bowl on-axis curve | O'Neil (1949) | Mean error 0.12 % of the peak, worst 0.25 % (2nd order: 3 % and 8 %) |
+| Bowl focal plane | Rayleigh integral, direct quadrature | Main lobe within 0.07 %, −6 dB diameter within 0.05 % |
+| Fubini harmonics (`test_nonlinear.py`) | Plane wave, $p_0$ = 3 MPa, $\sigma$ = 0.2 to 0.8 | $B_1$ to $B_5$ all within 0.1 % at 75 points per wavelength |
 | Nonlinear linear limit | 1 kPa: same as the linear solver | Agrees to $10^{-4}$, no harmonics |
 | Axisymmetric heat | Heat conserved; 3D Gaussian spreading | Heat conserved to $10^{-9}$, variance within 2 % |
 | Pennes (`test_thermal.py`) | No losses: $\Delta T = Qt/\rho C$. Perfusion: $Q/(w_bc_b)\,(1-e^{-t/\tau})$. Diffusion: $\sigma^2 = \sigma_0^2 + 2\kappa t$ | Matches to $10^{-6}$, $10^{-3}$ and 3 %. Heat is conserved to 1 % |
 | CEM43 | 1 min at 43/44/46/42 °C gives 1/2/8/0.25 min | Exact |
-| Kernels (`test_kernels.py`) | Naive = NumPy = Numba | Identical up to round-off on a random heterogeneous medium |
+| Kernels (`test_kernels.py`) | Naive = NumPy = Numba | Identical up to round-off on a random heterogeneous medium, both stencils, planar and axisymmetric, linear and nonlinear |
 
 ![Validation against analytic solutions](docs/figures/validation.png)
 
@@ -203,17 +225,21 @@ a 40 mm aperture (F-number 1, 16 rings).
 
 | Config | Peak \|p\| | Peak position vs focus | −6 dB width (axial × lateral) | T<sub>max</sub> | Max CEM43 | Runtime (Numba) |
 |---|---|---|---|---|---|---|
-| `water.yaml` (A = 0.1 MPa) | 0.54 MPa (gain 5.44, theory 5.46) | −0.8 mm axial | 9.7 × 1.5 mm | – | – | 5.9 s |
-| `tissue_layer.yaml` (A = 0.6 MPa) | 2.94 MPa | −1.4 mm axial | 9.4 × 1.5 mm | 59.4 °C | 950 min | 5.1 s |
-| `bone_inclusion.yaml` (A = 0.6 MPa) | 2.36 MPa | −3.9 mm axial, +0.5 mm lateral | 9.5 × 1.7 mm | 61.1 °C (at the bone) | 2780 min | 9.6 s |
-| `bowl_water.yaml` (A = 0.1 MPa, 4.5 W) | 2.26 MPa (gain 22.6, O'Neil 22.7) | −1.7 mm axial | 12.7 × 2.0 mm | – | – | 2.6 s |
-| `bowl_tissue.yaml` (A = 0.15 MPa, 10 W) | 3.19 MPa | −2.2 mm axial | 12.2 × 2.0 mm | 61.2 °C | 3680 min | 2.2 s |
-| `bowl_nonlinear.yaml` (A = 0.3 MPa, 40 W, Δx = 0.05 mm) | 6.73 MPa at f0; p+ 8.16, p− −5.74 MPa | −1.1 mm axial | 13.2 × 2.1 mm | – | – | 20 s |
+| `water.yaml` (A = 0.1 MPa) | 0.55 MPa (gain 5.46, theory 5.46) | −0.35 mm axial | 10.0 × 1.5 mm | – | – | 4.8 s |
+| `tissue_layer.yaml` (A = 0.6 MPa) | 2.95 MPa | −1.05 mm axial | 9.7 × 1.5 mm | 59.7 °C | 1170 min | 2.7 s |
+| `bone_inclusion.yaml` (A = 0.6 MPa) | 2.34 MPa | −3.55 mm axial, +0.45 mm lateral | 9.9 × 1.7 mm | 63.2 °C (at the bone) | 11600 min | 4.1 s |
+| `bowl_water.yaml` (A = 0.1 MPa, 4.5 W) | 2.26 MPa (gain 22.6, O'Neil 22.7) | −0.85 mm axial | 13.3 × 2.1 mm | – | – | 2.1 s |
+| `bowl_tissue.yaml` (A = 0.15 MPa, 10 W) | 3.18 MPa | −1.55 mm axial | 12.7 × 2.1 mm | 61.2 °C | 3780 min | 1.6 s |
+| `bowl_nonlinear.yaml` (A = 0.3 MPa, 40 W, Δx = 0.05 mm) | 6.72 MPa at f0; p+ 8.49, p− −5.80 MPa | −0.87 mm axial | 13.3 × 2.1 mm | – | – | 19 s |
 
-The bowl runs were timed on a 4-core cloud machine; the others on the machine described
-under [Performance](#performance). With 10 W of acoustic power the 3D bowl reaches the
-same peak temperature as the 2D arc does with 0.6 MPa, and its 240 CEM43 lesion is a
-small cigar of about 1 × 5 mm around the focus:
+All runs use the default fourth-order stencil and were timed with Numba on a 4-core cloud
+machine (the timings vary by ±30 % between runs there). The 2D configs keep Δx = 0.1 mm;
+with fourth order they would also be accurate to well under 1 % at 0.15 mm, three times
+faster.
+
+With 10 W of acoustic power the 3D bowl reaches the same peak temperature as the 2D arc
+does with 0.6 MPa, and its 240 CEM43 lesion is a small cigar of about 1 × 5 mm around the
+focus:
 
 ![Bowl in tissue: thermal](docs/figures/bowl_tissue_thermal.png)
 
@@ -236,9 +262,11 @@ For comparison, here is the tissue-only case:
 
 ## Performance
 
-Time for one leapfrog step (`python benchmarks/bench_kernels.py --sizes 64 128 256 512 1024`).
-The machine was an Intel Core (14 logical CPUs, Numba using 14 threads) running Windows 11,
-Python 3.12.10, NumPy 2.5.5 and Numba 0.68.1. Each value is the best of 3 runs.
+Time for one leapfrog step (`python benchmarks/bench_kernels.py --sizes 64 128 256 512 1024`,
+add `--order 2` for the second-order stencil), best of 3 runs.
+
+Second order, on an Intel Core (14 logical CPUs, Numba using 14 threads) running Windows 11,
+Python 3.12.10, NumPy 2.5.5 and Numba 0.68.1:
 
 | Grid | Naive loops [ms/step] | NumPy [ms/step] | Numba [ms/step] | NumPy vs naive | Numba vs NumPy |
 |---|---|---|---|---|---|
@@ -248,9 +276,21 @@ Python 3.12.10, NumPy 2.5.5 and Numba 0.68.1. Each value is the best of 3 runs.
 | 512×512 | – | 2.98 | 0.543 | – | 5.5× |
 | 1024×1024 | – | 15.6 | 3.34 | – | 4.7× |
 
-Vectorisation alone is worth two to three orders of magnitude. Numba's multithreading pays
-off from about 128² cells; below that, thread start-up costs more than it saves. End to end,
-a full `water.yaml` run (220 k cells, 3015 steps) takes 11 s with NumPy and 6 s with Numba.
+Fourth order (the default), on a 4-core Linux cloud machine with Python 3.13, NumPy 2.5.3 and
+Numba 0.68.1:
+
+| Grid | Naive loops [ms/step] | NumPy [ms/step] | Numba [ms/step] | NumPy vs naive | Numba vs NumPy |
+|---|---|---|---|---|---|
+| 64×64 | 19.5 | 0.0948 | 0.0237 | 205× | 4.0× |
+| 128×128 | 73.1 | 0.299 | 0.0502 | 244× | 6.0× |
+| 256×256 | – | 1.46 | 0.125 | – | 11.7× |
+| 512×512 | – | 7.03 | 0.486 | – | 14.5× |
+| 1024×1024 | – | 39.1 | 2.40 | – | 16.3× |
+
+Vectorisation alone is worth two to three orders of magnitude. On the same cloud machine the
+fourth-order Numba step costs 1.0 to 1.4× the second-order one and the NumPy step about 2×,
+so Numba is strongly recommended with the default stencil. End to end, a full `water.yaml`
+run (220 k cells, 3019 steps) takes about 19 s with NumPy and 5 s with Numba there.
 Peak pressures and the lock-in are accumulated only over the recorded steady-state
 periods, so the start-up transient neither costs time nor inflates the peaks; on a
 4-core cloud machine this cut a Numba `water.yaml` run from 5.8 s to 4.5 s.
@@ -382,9 +422,9 @@ This is a teaching and research-prototype code, **not** a treatment-planning too
   conversion are not modelled.
 * **Absorption.** A single frequency-independent damping term, evaluated at the drive
   frequency, stands in for the power law. Dispersion from the power law is ignored.
-* **Second-order FDTD** needs about 15 points per wavelength. Staircased interfaces and
-  arc rasterisation add small errors. A pseudospectral or higher-order scheme would allow
-  much coarser grids.
+* **Finite differences.** The fourth-order stencil is accurate to about 0.1 % at 6 to 8 points
+  per wavelength, but time stepping stays second order, and material interfaces are still
+  staircased to the grid (a curved bone surface is a staircase of cells).
 * **Thermal model.** Properties are constant (no temperature dependence, no perfusion
   shutdown), the outer boundary is held at the initial temperature, and the explicit time
   step is limited by diffusion.

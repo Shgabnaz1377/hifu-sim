@@ -103,6 +103,10 @@ class Simulation:
         Courant number ``c_max dt / dx``. Must be below ``1/sqrt(2)`` for ``dx == dy``.
     backend:
         ``"auto"``, ``"numpy"``, ``"numba"`` or ``"naive"``.
+    order:
+        Spatial order of the staggered differences, 4 (default) or 2. Fourth order
+        reaches the phase accuracy of second order at 15 points per wavelength with
+        only about 6, for about 1.2x (Numba) to 2x (NumPy) the work per cell.
     nonlinear:
         Include quadratic nonlinearity with ``beta = medium.beta`` (``1 + B/2A``). Valid
         only up to shock formation: the second-order scheme has no shock capturing.
@@ -118,6 +122,7 @@ class Simulation:
         dt: float | None = None,
         backend: str = "auto",
         nonlinear: bool = False,
+        order: int = 4,
     ) -> None:
         if medium.sound_speed.shape != grid.shape:
             raise ValueError(
@@ -127,6 +132,9 @@ class Simulation:
         self.medium = medium
         self.frequency = float(frequency)
         self.nonlinear = bool(nonlinear)
+        if order not in (2, 4):
+            raise ValueError(f"spatial order must be 2 or 4, got {order}")
+        self.order = int(order)
         self.pml = pml if pml is not None else PML()
         ny_layers = 1 if grid.axisymmetric else 2
         if 2 * self.pml.nx_cells >= grid.nx or (
@@ -136,10 +144,10 @@ class Simulation:
 
         dy = grid.spacing_y
         if dt is None:
-            self.dt = cfl_time_step(medium.c_max, grid.dx, cfl, dy, frequency)
+            self.dt = cfl_time_step(medium.c_max, grid.dx, cfl, dy, frequency, self.order)
         else:
             courant = medium.c_max * dt / grid.dx
-            limit = cfl_limit(grid.dx, dy)
+            limit = cfl_limit(grid.dx, dy, self.order)
             if courant >= limit:
                 raise ValueError(
                     f"dt={dt:.3e} s gives Courant number {courant:.3f} >= stability limit "
@@ -199,6 +207,7 @@ class Simulation:
         return Coefficients(
             aux=c64(aux), cux=c64(cux), auy=c64(auy), cuy=c64(cuy),
             apx=c64(apx), cpx=c64(cpx), apy=c64(apy), cpy=c64(cpy), nl=nl,
+            order=self.order, y_low_sign=1.0 if g.axisymmetric else -1.0,
         )
 
     def add_source(self, source: PressureSource) -> None:
@@ -210,12 +219,18 @@ class Simulation:
         if np.any((i < ax) | (i >= nx - ax) | (j < ay_low) | (j >= ny - ay)):
             raise ValueError("source cells overlap the PML; move the source inwards")
         c = self.medium.sound_speed.ravel()[source.indices]
-        # 1D jump condition p = S dx / (2c), times cos(k dx / 2): on the staggered grid a
-        # single-cell source radiates 1/cos(k dx/2) too much at wavenumber k (an
-        # O((k dx)^2) discretisation effect, ~2 % at 15 points per wavelength).
+        # 1D jump condition p = S dx / (2c), times K'(k): a single-cell source on the
+        # staggered grid radiates 1/K'(k) too much, where K(k) is the discrete
+        # derivative's wavenumber (the residue of the discrete Green's function). K' is
+        # cos(k dx/2) at second order (~2 % at 15 points per wavelength) and
+        # 9/8 cos(k dx/2) - 1/8 cos(3 k dx/2) at fourth order.
         k_half = math.pi * self.frequency * self.grid.dx / c
+        if self.order == 4:
+            response = 9.0 / 8.0 * np.cos(k_half) - 1.0 / 8.0 * np.cos(3.0 * k_half)
+        else:
+            response = np.cos(k_half)
         self.sources.append(source)
-        self._source_scale.append(2.0 * c / self.grid.dx * np.cos(k_half))
+        self._source_scale.append(2.0 * c / self.grid.dx * response)
 
     def reset(self) -> None:
         self.fields = Fields.zeros(self.grid.nx, self.grid.ny)
@@ -310,7 +325,10 @@ class Simulation:
         return periods + delay + 1.2 * transit
 
     def _check_harmonic_resolution(self, harmonic_amps: FloatArray) -> None:
-        """Warn when a harmonic is strong but has fewer than 15 points per wavelength.
+        """Warn when a strong harmonic is under-resolved.
+
+        The limit is 15 points per wavelength at that harmonic for the second-order
+        stencil and 8 for the fourth-order one (where harmonics are then within ~2 %).
 
         An under-resolved harmonic travels at the wrong numerical phase speed, so it
         stops growing cumulatively: the run then *underestimates* the harmonics and the
@@ -325,7 +343,7 @@ class Simulation:
         for n in range(2, harmonic_amps.shape[0] + 1):
             ratio = float(np.max(harmonic_amps[n - 1][sl][strong] / fund[strong]))
             ppw = self.medium.c_min / (n * self.frequency * spacing)
-            if ratio > 0.05 and ppw < 15.0:
+            if ratio > 0.05 and ppw < (8.0 if self.order == 4 else 15.0):
                 warnings.warn(
                     f"harmonic {n} reaches {100 * ratio:.0f} % of the fundamental but the "
                     f"grid has only {ppw:.1f} points per wavelength at {n} f0, so harmonics "

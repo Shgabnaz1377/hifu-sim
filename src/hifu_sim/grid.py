@@ -102,14 +102,21 @@ class Grid:
         return cls(nx=nx, ny=ny, dx=spacing, axisymmetric=axisymmetric)
 
 
-def cfl_limit(dx: float, dy: float | None = None) -> float:
-    """Largest stable value of ``c_max * dt / dx`` for the 2nd-order staggered scheme.
+#: Sum of the absolute stencil weights of the staggered first derivative, by spatial order.
+STENCIL_NORM = {2: 1.0, 4: 9.0 / 8.0 + 1.0 / 24.0}
 
-    The von Neumann condition for the leapfrog staggered grid in 2D is
-    ``c dt sqrt(1/dx^2 + 1/dy^2) <= 1``, which for ``dx == dy`` gives ``1/sqrt(2)``.
+
+def cfl_limit(dx: float, dy: float | None = None, order: int = 2) -> float:
+    """Largest stable value of ``c_max * dt / dx`` for the staggered leapfrog scheme.
+
+    The von Neumann condition in 2D is ``c dt sqrt(1/dx^2 + 1/dy^2) * s <= 1`` with
+    ``s`` the stencil norm (1 for second order, 7/6 for fourth order), which for
+    ``dx == dy`` gives ``1/sqrt(2)`` and ``6/(7 sqrt(2))``.
     """
+    if order not in STENCIL_NORM:
+        raise ValueError(f"spatial order must be 2 or 4, got {order}")
     dy = dx if dy is None else dy
-    return 1.0 / (dx * math.sqrt(1.0 / dx**2 + 1.0 / dy**2))
+    return 1.0 / (dx * math.sqrt(1.0 / dx**2 + 1.0 / dy**2) * STENCIL_NORM[order])
 
 
 def cfl_time_step(
@@ -118,6 +125,7 @@ def cfl_time_step(
     cfl: float = 0.3,
     dy: float | None = None,
     frequency: float | None = None,
+    order: int = 2,
 ) -> float:
     """Time step from the Courant number ``cfl = c_max dt / dx``.
 
@@ -127,11 +135,11 @@ def cfl_time_step(
     """
     if c_max <= 0:
         raise ValueError("c_max must be positive")
-    limit = cfl_limit(dx, dy)
+    limit = cfl_limit(dx, dy, order)
     if not 0 < cfl < limit:
         raise ValueError(
             f"CFL number {cfl:.3f} is outside the stable range (0, {limit:.3f}) "
-            "of the staggered leapfrog scheme"
+            f"of the order-{order} staggered leapfrog scheme"
         )
     dt = cfl * dx / c_max
     if frequency is not None:
