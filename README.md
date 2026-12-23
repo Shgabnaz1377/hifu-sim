@@ -428,8 +428,11 @@ chosen points), `set_initial_pressure()` (initial-value problems), `energy()`,
   comparison with the diffraction integral, steering, and backend timing.
 * [`examples/02_tissue_bone_heating.ipynb`](examples/02_tissue_bone_heating.ipynb): tissue
   and bone configs, the temperature rise, and the CEM43 lesion area.
+* [`examples/03_bowl_axisymmetric.ipynb`](examples/03_bowl_axisymmetric.ipynb): a 3D
+  spherical bowl on the axisymmetric grid, checked against O'Neil and the Rayleigh
+  integral, its nonlinear focal waveform, and linear vs nonlinear heating in tissue.
 
-Both run in under a minute on coarse grids. They are committed with their executed
+The first two run in under a minute on coarse grids, the third in about two. They are committed with their executed
 outputs. `python scripts/make_figures.py` regenerates every figure in this README.
 
 ## Project layout
