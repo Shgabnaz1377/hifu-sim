@@ -34,7 +34,7 @@ def test_cylindrical_spreading_amplitude(point_source_field, direction, r_cells)
     r = math.hypot(i - 100, j - 100) * dx
     k = 2 * math.pi * f / c
     expected = a * dx * math.sqrt(k / (2 * math.pi * r))
-    assert result.amplitude[i, j] == pytest.approx(expected, rel=0.03)
+    assert result.amplitude[i, j] == pytest.approx(expected, rel=0.005)
 
 
 def test_phase_advances_with_radius(point_source_field):
@@ -48,4 +48,4 @@ def test_field_is_isotropic(point_source_field):
     _, result, _ = point_source_field
     a = result.amplitude
     np.testing.assert_allclose(a[160, 100], a[100, 160], rtol=1e-3)
-    np.testing.assert_allclose(a[160, 100], a[40, 100], rtol=2e-2)
+    np.testing.assert_allclose(a[160, 100], a[40, 100], rtol=2e-3)

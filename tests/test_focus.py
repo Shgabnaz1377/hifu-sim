@@ -44,7 +44,7 @@ def test_focal_gain_matches_rayleigh_integral(unsteered):
     tr, r, _ = unsteered
     i, j = r.grid.index_of(*FOCUS)
     gain = r.amplitude[i, j] / tr.amplitude
-    assert gain == pytest.approx(tr.focal_gain_estimate(C0), rel=0.05)
+    assert gain == pytest.approx(tr.focal_gain_estimate(C0), rel=0.01)
 
 
 def test_lateral_focal_width_matches_diffraction_integral(unsteered):
@@ -58,7 +58,7 @@ def test_lateral_focal_width_matches_diffraction_integral(unsteered):
     theory = np.abs(np.exp(1j * k * y[:, None] * np.sin(phi)).sum(axis=1))  # uniform phi grid
     expected = width_at_level(theory, y[1] - y[0])
     measured = width_at_level(r.amplitude[i, r.interior[1]], DX)
-    assert measured == pytest.approx(expected, rel=0.05)
+    assert measured == pytest.approx(expected, rel=0.01)
 
 
 def test_focal_spot_is_elongated(unsteered):
@@ -70,7 +70,7 @@ def test_peak_pressures_are_symmetric_in_linear_acoustics(unsteered):
     _, r, _ = unsteered
     pos = r.peak_positive[r.interior].max()
     neg = -r.peak_negative[r.interior].min()
-    assert pos == pytest.approx(neg, rel=0.02)
+    assert pos == pytest.approx(neg, rel=1e-3)
     assert np.max(r.amplitude[r.interior]) == pytest.approx(pos, rel=0.02)
 
 

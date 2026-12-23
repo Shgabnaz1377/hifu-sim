@@ -186,13 +186,20 @@ class ArcTransducer:
         """Length of the radiating curve in the simulation plane [m]."""
         return self.radius * (self.half_angle - self._theta_min)
 
-    def to_source(self, grid: Grid, c0: float) -> PressureSource:
+    def to_source(self, grid: Grid, c0: float, subcell: bool = True) -> PressureSource:
         """Rasterise the arc onto ``grid``.
 
         The arc is sampled at ``dx / 8`` spacing and each sample is assigned to the
         cell containing it. A cell's weight is the arc length it contains divided by
         ``dx``, so the total source strength per unit arc length is independent of how
         the staircase falls on the grid.
+
+        With ``subcell=True`` each cell also gets a small extra delay, the mean distance
+        along the inward normal from its arc samples to the cell centre divided by
+        ``c0``. The wave converging on the focus then leaves from the true arc rather
+        than from the staircase: without it the up-to-half-cell position errors act
+        like random phase errors and lower the focal gain by about
+        ``(k dx)^2 / 24`` (0.7 % at 15 points per wavelength, 4.5 % at 6).
         """
         self._check_grid(grid)
         ds = min(grid.dx, grid.spacing_y) / 8.0
@@ -215,6 +222,16 @@ class ArcTransducer:
         elem = np.floor((theta_cell - self._theta_min) / span * self.n_elements).astype(np.intp)
         elem = np.clip(elem, 0, self.n_elements - 1)
         delays = self.element_delays(c0)[elem]
+        if subcell:
+            # inward normal of each sample points at the centre of curvature
+            nx_, ny_ = np.cos(theta), -np.sin(theta)
+            xc = (i + 0.5) * grid.dx
+            yc = (j + 0.5) * grid.spacing_y
+            offset = (xc - x) * nx_ + (yc - y) * ny_
+            off_sum = np.zeros(cells.size)
+            np.add.at(off_sum, inverse, offset)
+            delays = delays + off_sum / counts / c0
+            delays = delays - min(float(np.min(delays)), 0.0)
         return PressureSource(
             indices=cells.astype(np.intp),
             weights=weights.astype(np.float64),

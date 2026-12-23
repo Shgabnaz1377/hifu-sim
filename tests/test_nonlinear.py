@@ -51,31 +51,29 @@ def test_harmonics_match_fubini(fubini_run, sigma):
     i = int(np.argmin(np.abs(grid.x - (x0 + sigma * x_shock))))
     s = (grid.x[i] - x0) / x_shock
     measured = result.harmonics[:, i, 0] / p0
-    assert measured[0] == pytest.approx(fubini(1, s), rel=2e-3)
-    assert measured[1] == pytest.approx(fubini(2, s), rel=1.5e-2)
-    assert measured[2] == pytest.approx(fubini(3, s), rel=4e-2)
-    assert measured[3] == pytest.approx(fubini(4, s), abs=6e-3)
+    assert measured[0] == pytest.approx(fubini(1, s), rel=1e-3)
+    assert measured[1] == pytest.approx(fubini(2, s), rel=3e-3)
+    assert measured[2] == pytest.approx(fubini(3, s), rel=5e-3)
+    assert measured[3] == pytest.approx(fubini(4, s), rel=2e-2)
 
 
 def test_peaks_preserved_before_steep_fronts(fubini_run):
     """Lossless distortion shears the waveform but keeps its peaks at +-p0.
 
-    Close to the shock distance the steep front needs many more points per wavelength
-    than the harmonic amplitudes do: at 75 points per fundamental wavelength the peak
-    positive pressure overshoots by 8 % at sigma = 0.6 (and converges with refinement),
-    so only sigma = 0.4 is checked tightly here.
+    (With the second-order stencil the steep front's dispersion made the peak positive
+    pressure overshoot by 8 % at sigma = 0.6 on this grid; at fourth order it stays put.)
     """
     grid, x0, result, p0, x_shock = fubini_run
-    i = int(np.argmin(np.abs(grid.x - (x0 + 0.4 * x_shock))))
-    assert result.peak_positive[i, 0] == pytest.approx(p0, rel=1.5e-2)
-    assert -result.peak_negative[i, 0] == pytest.approx(p0, rel=1.5e-2)
+    i = int(np.argmin(np.abs(grid.x - (x0 + 0.7 * x_shock))))
+    assert result.peak_positive[i, 0] == pytest.approx(p0, rel=2e-2)
+    assert -result.peak_negative[i, 0] == pytest.approx(p0, rel=2e-2)
     # energy has moved into harmonics: the fundamental is below p0
     assert result.amplitude[i, 0] < 0.99 * p0
 
 
 def test_under_resolved_harmonics_warn():
     with pytest.warns(RuntimeWarning, match="points per wavelength"):
-        _plane_wave(3e6, dx=1e-4)
+        _plane_wave(3e6, dx=1.5e-4)
 
 
 def test_small_amplitude_is_linear():
