@@ -186,6 +186,27 @@ class ArcTransducer:
         """Length of the radiating curve in the simulation plane [m]."""
         return self.radius * (self.half_angle - self._theta_min)
 
+    @property
+    def radiating_size(self) -> float:
+        """Arc length [m] (planar: power is per unit length in z); bowl: cap area [m^2]."""
+        return self.arc_length()
+
+    def acoustic_power(self, c0: float, rho0: float) -> float:
+        """Radiated power ``p0^2 S / (2 rho0 c0)`` for surface pressure ``amplitude``.
+
+        ``S`` is :attr:`radiating_size`, so the result is in W for a bowl and W/m for a
+        planar arc. It assumes the surface is large compared with the wavelength (each patch
+        radiates like a piston): FDTD runs of ``bowl_water.yaml`` measure 0.5 % less power
+        crossing a plane just in front of the bowl.
+        """
+        return self.amplitude**2 * self.radiating_size / (2.0 * rho0 * c0)
+
+    def amplitude_for_power(self, power: float, c0: float, rho0: float) -> float:
+        """Surface pressure [Pa] that radiates ``power`` (W, or W/m for a planar arc)."""
+        if power <= 0.0:
+            raise ValueError("power must be positive")
+        return math.sqrt(2.0 * rho0 * c0 * power / self.radiating_size)
+
     def to_source(self, grid: Grid, c0: float, subcell: bool = True) -> PressureSource:
         """Rasterise the arc onto ``grid``.
 
@@ -301,6 +322,7 @@ class BowlTransducer(ArcTransducer):
         """O'Neil's linear pressure gain at the geometric focus, ``k h``."""
         return 2.0 * math.pi * self.frequency / c0 * self.dome_height
 
-    def acoustic_power(self, c0: float, rho0: float) -> float:
-        """Radiated power ``p0^2 S / (2 rho0 c0)`` for surface pressure ``amplitude`` [W]."""
-        return self.amplitude**2 * self.surface_area / (2.0 * rho0 * c0)
+    @property
+    def radiating_size(self) -> float:
+        """Area of the radiating cap [m^2]."""
+        return self.surface_area

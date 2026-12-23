@@ -42,6 +42,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
     print(f"  grid {g.nx} x {g.ny} (dx = {g.dx * 1e3:.3f} mm), {int(m['n_steps'])} steps, "
           f"dt = {m['dt_s'] * 1e9:.2f} ns, backend = {result.acoustic.backend}, "
           f"{m['elapsed_s']:.1f} s")
+    unit = "W" if g.axisymmetric else "W/m"
+    print(f"  source: {m['source_amplitude_Pa'] / 1e6:.3g} MPa surface pressure, "
+          f"{m['source_power_W']:.3g} {unit} radiated")
     print(f"  peak |p| = {m['peak_amplitude_Pa'] / 1e6:.3f} MPa at "
           f"({m['peak_x_m'] * 1e3:.2f}, {m['peak_y_m'] * 1e3:.2f}) mm, "
           f"gain = {m['focal_gain']:.2f}")

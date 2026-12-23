@@ -449,6 +449,82 @@ class Simulation:
             traces[:, n] = self.fields.px.reshape(-1)[idx] + self.fields.py.reshape(-1)[idx]
         return t, traces
 
+    def power_flux(
+        self,
+        x_planes: Sequence[float] = (),
+        y_planes: Sequence[float] = (),
+        periods: int = 2,
+        x_range: tuple[float, float] | None = None,
+        y_range: tuple[float, float] | None = None,
+    ) -> tuple[FloatArray, FloatArray]:
+        """Time-averaged acoustic power [W] through planes ``x = const`` and ``y = const``.
+
+        Continues the run for ``periods`` whole periods (call it after :meth:`run_cw`, once
+        the field is steady) and averages the normal energy flux ``p u`` over each plane.
+        ``x`` planes span ``y_range`` and ``y`` planes span ``x_range``; both default to the
+        region inside the PML. On an axisymmetric grid an ``x`` plane is a disc
+        (``2 pi r dr`` weights) and a ``y`` plane a cylinder of radius ``y``; on a planar grid
+        the results are per unit length in z [W/m]. Each plane snaps to the nearest cell
+        face; there ``p`` is interpolated from the four nearest cells (fourth order, so the
+        flux carries no ``(k dx)^2`` bias) and the velocity is the mean of the two half-step
+        values around the pressure time. Positive values flow towards +x or +y.
+
+        Returns ``(power_x, power_y)``, one value per plane.
+        """
+        g = self.grid
+        dy = g.spacing_y
+        inner = self.pml.interior(g.shape, g.axisymmetric)
+
+        def faces_of(planes: Sequence[float], h: float, n: int) -> NDArray[np.intp]:
+            f = np.array([round(v / h) for v in planes], dtype=np.intp)
+            if np.any(f < 2) or np.any(f > n - 2):
+                raise ValueError("planes must lie at least two cells inside the grid")
+            return f
+
+        def span(rng: tuple[float, float] | None, h: float, default: slice) -> slice:
+            if rng is None:
+                return default
+            return slice(round(rng[0] / h), round(rng[1] / h))
+
+        fx = faces_of(x_planes, g.dx, g.nx)
+        fy = faces_of(y_planes, dy, g.ny)
+        sj = span(y_range, dy, inner[1])
+        si = span(x_range, g.dx, inner[0])
+        if g.axisymmetric:
+            wx = (2.0 * math.pi * dy) * g.y[sj]  # disc rings
+            wy = np.full(len(range(*si.indices(g.nx))), 2.0 * math.pi * g.dx)  # w = r u_r
+        else:
+            wx = np.full(len(range(*sj.indices(g.ny))), dy)
+            wy = np.full(len(range(*si.indices(g.nx))), g.dx)
+
+        def interp(p: FloatArray, f: NDArray[np.intp], axis: int) -> FloatArray:
+            take = (lambda k: p[f + k]) if axis == 0 else (lambda k: p[:, f + k].T)
+            out: FloatArray = (9.0 / 16.0) * (take(-1) + take(0)) - (1.0 / 16.0) * (
+                take(-2) + take(1)
+            )
+            return out
+
+        steps = periods * round(1.0 / (self.frequency * self.dt))
+        acc_x = np.zeros(len(fx))
+        acc_y = np.zeros(len(fy))
+        f = self.fields
+        ux_old = f.ux[fx][:, sj].copy()
+        uy_old = f.uy[:, fy].T[:, si].copy()
+        for _ in range(steps):
+            p = f.px + f.py
+            px_face = interp(p, fx, 0)[:, sj] if len(fx) else None
+            py_face = interp(p, fy, 1)[:, si] if len(fy) else None
+            self.step()
+            ux_new = f.ux[fx][:, sj]
+            uy_new = f.uy[:, fy].T[:, si]
+            if px_face is not None:
+                acc_x += (px_face * 0.5 * (ux_old + ux_new)) @ wx
+            if py_face is not None:
+                acc_y += (py_face * 0.5 * (uy_old + uy_new)) @ wy
+            ux_old = ux_new.copy()
+            uy_old = uy_new.copy()
+        return acc_x / steps, acc_y / steps
+
     def default_duration(self, ramp_cycles: float = 3.0, record_periods: int = 4) -> float:
         """Run time long enough to reach steady state across the whole grid."""
         lx, ly = self.grid.size

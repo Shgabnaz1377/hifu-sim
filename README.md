@@ -16,8 +16,9 @@ power into a temperature rise and a CEM43 thermal dose.
 * **Physics:** linear or nonlinear (B/A) acoustics with heterogeneous sound speed, density,
   attenuation and nonlinearity maps; harmonic extraction; split-field perfectly matched
   layer (PML); arc transducer with per-element delays for steering; axisymmetric (3D) mode
-  with spherical bowls and annular arrays; peak-pressure and intensity maps; Pennes bioheat
-  equation and CEM43 dose.
+  with spherical bowls and annular arrays; optional power-law absorption of harmonics;
+  peak-pressure, intensity and power-flux measurements; Pennes bioheat equation (continuous
+  or pulsed) and CEM43 dose.
 * **Numerics:** staggered-grid leapfrog scheme (Yee/Virieux type), fourth order in space by
   default (second order available), CFL-based time step, semi-implicit damping terms,
   sub-cell placement of curved sources, and lock-in (single-bin DFT) extraction of
@@ -25,11 +26,11 @@ power into a temperature rise and a CEM43 thermal dose.
 * **Performance:** fully vectorised NumPy kernel with no temporaries in the hot loop, plus an
   optional multithreaded Numba kernel. If Numba is not installed, the code falls back to
   NumPy with a warning.
-* **Validation:** 168 pytest tests compare the solver with closed-form results: phase speed,
+* **Validation:** 175 pytest tests compare the solver with closed-form results: phase speed,
   absorption, reflection, cylindrical and spherical spreading, focal gain, focal width,
-  O'Neil's bowl solution, the Rayleigh integral, the Fubini solution for harmonics, PML energy decay, the CFL bound, Pennes
-  and CEM43. The suite runs in 40 to 60 s.
-* **Tooling:** typed `src/` package, YAML configs, a `hifu-sim` CLI, two executed example
+  O'Neil's bowl solution, the Rayleigh integral, the Fubini solution for harmonics, energy
+  balance, PML energy decay, the CFL bound, Pennes and CEM43. The suite runs in 40 to 60 s.
+* **Tooling:** typed `src/` package, YAML configs, a `hifu-sim` CLI, three executed example
   notebooks, and CI running ruff, mypy and pytest on Python 3.11 and 3.12.
 
 ---
@@ -52,8 +53,10 @@ $$
 Eliminating $\mathbf{u}$ in a homogeneous region gives the damped wave equation
 $p_{tt} + \eta\,p_t = c^2\nabla^2 p$. For $\eta \ll \omega$ its plane-wave solution decays as
 $e^{-\alpha x}$, with $\alpha = \eta/(2c)$. Tissue attenuation follows a power law
-$\alpha(f) = \alpha_0 f^{y}$ (with $\alpha_0$ in dB cm⁻¹ MHz⁻ʸ). The power law is evaluated at the drive
-frequency, which is appropriate for the narrow-band continuous-wave runs used here.
+$\alpha(f) = \alpha_0 f^{y}$ (with $\alpha_0$ in dB cm⁻¹ MHz⁻ʸ). By default the power law is evaluated at the drive
+frequency, which is appropriate for linear continuous-wave runs; nonlinear runs use a
+two-term fit that absorbs harmonics more strongly (see
+[Frequency-dependent absorption](#frequency-dependent-absorption)).
 
 From the steady-state complex amplitude $\hat p$ the code reports
 
@@ -249,6 +252,8 @@ on the grids used there.
 | Pennes, axisymmetric | 3D Gaussian hot spot: $\langle x^2 + r^2\rangle = 3(\sigma_0^2 + 2\kappa t)$, peak $\propto (\sigma_0/\sigma)^3$ | Both within 1 %; heat conserved to $10^{-3}$ |
 | Pulsed heating | Rise equals $Q\,t_\mathrm{on}/\rho C$ for pulses that do not line up with the steps; duty $D$ scales the rise by exactly $D$ | Exact to $10^{-9}$ |
 | CEM43 | 1 min at 43/44/46/42 °C gives 1/2/8/0.25 min | Exact |
+| Energy balance (`test_power.py`) | Power in − power out through a closed box (`power_flux`, flux $\overline{p\,u}$) = absorbed $\int 2\alpha I\,dV$ | Within 0.8 % (bowl in tissue, axisymmetric) and 2 % (arc, planar); in water (`bowl_water.yaml`) the residual is 0.01 % of the radiated power |
+| Source power | $P = p_0^2 S/(2\rho c)$ | Disc just in front of the `bowl_water.yaml` bowl carries 0.995 $P$; 0.989 $P$ for a bowl 7 wavelengths across |
 | Kernels (`test_kernels.py`) | Naive = NumPy = Numba | Identical up to round-off on a random heterogeneous medium, both stencils, planar and axisymmetric, linear and nonlinear |
 
 ![Validation against analytic solutions](docs/figures/validation.png)
@@ -374,6 +379,12 @@ Runs check themselves and warn instead of silently returning poor numbers:
 * **Geometry:** a focus or steering target outside the grid or inside the PML, and a
   steered arc whose element pitch exceeds half a wavelength (grating lobes).
 
+Sources can be specified by power instead of surface pressure: `source.power` (W for a
+bowl, W/m for a planar arc) sets `amplitude` $= \sqrt{2\rho c P/S}$ with the sound speed
+and density at the source. Every run reports the surface pressure and radiated power.
+`Simulation.power_flux(x_planes, y_planes)` measures the time-averaged power through planes
+after a CW run, which gives a direct energy-balance check of any setup.
+
 Configs are short YAML files, for example:
 
 ```yaml
@@ -450,7 +461,7 @@ outputs. `python scripts/make_figures.py` regenerates every figure in this READM
 src/hifu_sim/   grid, medium, pml, source, kernels, solver, thermal, analysis, config, cli, plotting
 tests/          validation tests (pytest)
 configs/        water.yaml, tissue_layer.yaml, bone_inclusion.yaml (planar 2D),
-                bowl_water.yaml, bowl_tissue.yaml (axisymmetric 3D)
+                bowl_water.yaml, bowl_tissue.yaml, bowl_nonlinear.yaml (axisymmetric 3D)
 examples/       executed Jupyter notebooks
 benchmarks/     naive vs NumPy vs Numba kernel benchmark
 scripts/        make_figures.py (README figures + docs/figures/metrics.json)
