@@ -93,6 +93,8 @@ class ThermalConfig:
     heating_time: float = 3.0
     cooling_time: float = 3.0
     initial_temperature: float = 37.0
+    duty_cycle: float = 1.0
+    pulse_period: float | None = None  # [s]; None with duty_cycle < 1 = time-averaged
 
 
 @dataclass
@@ -164,7 +166,12 @@ class RunConfig:
             absorption=str(sim.get("absorption", SolverConfig.absorption)),
         )
 
-        th = _take(d, "thermal", {"enabled", "heating_time", "cooling_time", "initial_temperature"})
+        th = _take(
+            d,
+            "thermal",
+            {"enabled", "heating_time", "cooling_time", "initial_temperature", "duty_cycle",
+             "pulse_period"},
+        )
         thermal = ThermalConfig(
             enabled=bool(th.get("enabled", True)),
             heating_time=float(th.get("heating_time", ThermalConfig.heating_time)),
@@ -172,7 +179,13 @@ class RunConfig:
             initial_temperature=float(
                 th.get("initial_temperature", ThermalConfig.initial_temperature)
             ),
+            duty_cycle=float(th.get("duty_cycle", 1.0)),
+            pulse_period=None if th.get("pulse_period") is None else float(th["pulse_period"]),
         )
+        if not 0.0 <= thermal.duty_cycle <= 1.0:
+            raise ValueError("thermal.duty_cycle must be between 0 and 1")
+        if thermal.pulse_period is not None and thermal.pulse_period <= 0.0:
+            raise ValueError("thermal.pulse_period must be positive")
         return cls(
             name=str(d.get("name", "run")),
             description=str(d.get("description", "")),
@@ -326,17 +339,23 @@ def run(
     if do_thermal:
         q_interior = np.zeros_like(q)
         q_interior[acoustic.interior] = q[acoustic.interior]
-        bio = BioheatSolver(setup.grid, setup.medium, config.thermal.initial_temperature)
+        bio = BioheatSolver(
+            setup.grid, setup.medium, config.thermal.initial_temperature,
+            backend=setup.simulation.backend,
+        )
         thermal_result = bio.simulate(
             q_interior,
             heating_time=config.thermal.heating_time,
             cooling_time=config.thermal.cooling_time,
             initial_temperature=config.thermal.initial_temperature,
+            duty_cycle=config.thermal.duty_cycle,
+            pulse_period=config.thermal.pulse_period,
         )
         metrics["temperature_max_C"] = float(np.max(thermal_result.temperature_max))
         metrics["cem43_max_min"] = float(np.max(thermal_result.cem43))
         metrics.update(lesion_metrics(setup.grid, thermal_result.cem43, region=acoustic.interior))
         metrics["thermal_dt_s"] = thermal_result.dt
+        metrics["duty_cycle"] = config.thermal.duty_cycle
 
     files: list[Path] = []
     npz_path = out / f"{config.name}.npz"

@@ -16,7 +16,7 @@
     "peak_asymmetry": 1.0000049372326145,
     "dt_s": 2e-08,
     "n_steps": 3019.0,
-    "elapsed_s": 4.777233987999807,
+    "elapsed_s": 5.20601057299973,
     "analytic_gain": 5.463744790809454,
     "gain_at_geometric_focus": 5.439850501645592
   },
@@ -42,7 +42,7 @@
       "peak_asymmetry": 1.000004771320206,
       "dt_s": 2e-08,
       "n_steps": 3203.0,
-      "elapsed_s": 2.5906095489999643
+      "elapsed_s": 1.9717103540006065
     },
     {
       "steer_mm": [
@@ -65,7 +65,7 @@
       "peak_asymmetry": 1.0000049372326145,
       "dt_s": 2e-08,
       "n_steps": 3019.0,
-      "elapsed_s": 2.6135456860001796
+      "elapsed_s": 1.941775289999896
     },
     {
       "steer_mm": [
@@ -88,7 +88,7 @@
       "peak_asymmetry": 1.0000041069804118,
       "dt_s": 2e-08,
       "n_steps": 3225.0,
-      "elapsed_s": 2.1651055810002617
+      "elapsed_s": 2.0494450320002215
     }
   ],
   "tissue_layer": {
@@ -108,10 +108,14 @@
     "peak_asymmetry": 1.0000040144440008,
     "dt_s": 1.923076923076923e-08,
     "n_steps": 3140.0,
-    "elapsed_s": 2.73997191799981,
-    "temperature_max_C": 59.67012589297439,
-    "cem43_max_min": 1165.662633139016,
-    "thermal_dt_s": 0.015675
+    "elapsed_s": 1.8831007119997594,
+    "temperature_max_C": 59.619776675689124,
+    "cem43_max_min": 1125.5777033634843,
+    "lesion_length_m": 0.0034000000000000002,
+    "lesion_width_m": 0.0008,
+    "lesion_area_m2": 2.1e-06,
+    "thermal_dt_s": 0.015625,
+    "duty_cycle": 1.0
   },
   "bone_inclusion": {
     "peak_x_m": 0.03445,
@@ -130,10 +134,14 @@
     "peak_asymmetry": 1.0000048664079375,
     "dt_s": 1.0638297872340425e-08,
     "n_steps": 5675.0,
-    "elapsed_s": 4.100203783999859,
-    "temperature_max_C": 63.23696599543419,
-    "cem43_max_min": 11622.105271244238,
-    "thermal_dt_s": 0.015675
+    "elapsed_s": 3.728476748000503,
+    "temperature_max_C": 63.18022009034014,
+    "cem43_max_min": 11170.452292648082,
+    "lesion_length_m": 0.0017000000000000001,
+    "lesion_width_m": 0.0025,
+    "lesion_area_m2": 3.2499999999999994e-06,
+    "thermal_dt_s": 0.015625,
+    "duty_cycle": 1.0
   },
   "bowl_tissue": {
     "peak_x_m": 0.04345,
@@ -152,10 +160,14 @@
     "peak_asymmetry": 1.0000014481246897,
     "dt_s": 1.923076923076923e-08,
     "n_steps": 3089.0,
-    "elapsed_s": 1.5871276859998034,
-    "temperature_max_C": 61.248730809737985,
-    "cem43_max_min": 3779.0252295317996,
-    "thermal_dt_s": 0.015675
+    "elapsed_s": 1.8441296200007855,
+    "temperature_max_C": 61.24794170754142,
+    "cem43_max_min": 3776.8299516151815,
+    "lesion_length_m": 0.0053,
+    "lesion_width_m": 0.001,
+    "lesion_volume_m3": 3.1730085801256916e-09,
+    "thermal_dt_s": 0.01567398119122257,
+    "duty_cycle": 1.0
   },
   "validation": {
     "point_source_max_rel_error_r_ge_3mm": 0.0010834450604380041,
@@ -178,7 +190,7 @@
     "peak_asymmetry": 1.0000021342153662,
     "dt_s": 2e-08,
     "n_steps": 2970.0,
-    "elapsed_s": 2.091517565999766,
+    "elapsed_s": 2.009706570999697,
     "oneil_peak_gain": 22.67573533664128,
     "kh": 22.4476590527182,
     "on_axis_mean_abs_error_rel_peak": 0.0018285080971234939,
@@ -191,19 +203,19 @@
     "target_y_m": 0.0,
     "axial_offset_m": -0.0008749999999999938,
     "lateral_offset_m": 2.5e-05,
-    "peak_amplitude_Pa": 6717316.953438262,
-    "focal_gain": 22.391056511460874,
-    "peak_intensity_W_m2": 15753368.265572583,
-    "peak_positive_Pa": 8491054.83616286,
-    "peak_negative_Pa": -5797031.639027678,
-    "fwhm_axial_m": 0.013324075264147884,
-    "fwhm_lateral_m": 0.0020583074820815883,
-    "peak_asymmetry": 1.4647245978438446,
+    "peak_amplitude_Pa": 6717393.774351094,
+    "focal_gain": 22.391312581170315,
+    "peak_intensity_W_m2": 15752416.370773623,
+    "peak_positive_Pa": 8488453.682118647,
+    "peak_negative_Pa": -5797805.693603683,
+    "fwhm_axial_m": 0.013323999593927858,
+    "fwhm_lateral_m": 0.00205830097025021,
+    "peak_asymmetry": 1.4640804005355628,
     "dt_s": 1e-08,
     "n_steps": 5936.0,
-    "elapsed_s": 18.975957519000076,
-    "harmonic2_at_peak_rel": 0.20873940827712936,
-    "harmonic3_at_peak_rel": 0.058459338974266896,
-    "harmonic4_at_peak_rel": 0.018547688361228783
+    "elapsed_s": 24.24534616999972,
+    "harmonic2_at_peak_rel": 0.20856555546625435,
+    "harmonic3_at_peak_rel": 0.05835337710912059,
+    "harmonic4_at_peak_rel": 0.018494567135353513
   }
 }

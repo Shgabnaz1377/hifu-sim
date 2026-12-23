@@ -29,6 +29,7 @@ Field layout for a grid of ``nx x ny`` cells::
 
 from __future__ import annotations
 
+import math
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -472,6 +473,58 @@ if NUMBA_AVAILABLE:
 
 
 BACKENDS = ("auto", "numpy", "numba", "naive")
+
+
+def _bioheat_loops(
+    temp: np.ndarray,
+    out: np.ndarray,
+    q: np.ndarray,
+    kx: np.ndarray,
+    ky: np.ndarray,
+    inv_r: np.ndarray,
+    perf: np.ndarray,
+    inv_rho_c: np.ndarray,
+    t_arterial: float,
+    t_boundary: float,
+    inv_dx2: float,
+    inv_dy2: float,
+    dt: float,
+    tmax: np.ndarray,
+    dose: np.ndarray,
+    dose_scale: float,
+) -> None:
+    """One explicit Pennes step ``temp -> out`` fused with the running max and CEM43.
+
+    Same discretisation as ``BioheatSolver._rhs``: face conductivities ``kx`` (nx+1, ny)
+    and ``ky`` (nx, ny+1, already weighted by the face radius on an axisymmetric grid),
+    ``inv_r`` the inverse cell radius (ones for planar), Dirichlet ``t_boundary`` outside.
+    ``dose`` gains ``R^(43 - T) * dose_scale`` with ``R`` = 0.5 at or above 43 degC.
+    """
+    nx, ny = temp.shape
+    log_half = math.log(0.5)
+    log_quarter = math.log(0.25)
+    for i in _prange(nx):
+        for j in range(ny):
+            t = temp[i, j]
+            tw = temp[i - 1, j] if i > 0 else t_boundary
+            te = temp[i + 1, j] if i < nx - 1 else t_boundary
+            ts = temp[i, j - 1] if j > 0 else t_boundary
+            tn = temp[i, j + 1] if j < ny - 1 else t_boundary
+            div_x = (kx[i + 1, j] * (te - t) - kx[i, j] * (t - tw)) * inv_dx2
+            div_y = (ky[i, j + 1] * (tn - t) - ky[i, j] * (t - ts)) * inv_dy2 * inv_r[j]
+            new = t + dt * (div_x + div_y - perf[i, j] * (t - t_arterial) + q[i, j]) * (
+                inv_rho_c[i, j]
+            )
+            out[i, j] = new
+            if new > tmax[i, j]:
+                tmax[i, j] = new
+            lr = log_half if new >= 43.0 else log_quarter
+            dose[i, j] += math.exp((43.0 - new) * lr) * dose_scale
+
+
+bioheat_numba: Callable[..., None] | None = None
+if NUMBA_AVAILABLE:
+    bioheat_numba = njit(parallel=True, cache=False, fastmath=False)(_bioheat_loops)
 
 
 def resolve_backend(name: str) -> str:

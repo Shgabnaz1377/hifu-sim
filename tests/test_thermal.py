@@ -5,7 +5,15 @@ import math
 import numpy as np
 import pytest
 
-from hifu_sim import BioheatSolver, Grid, Medium, absorbed_power_density, cem43, cem43_rate
+from hifu_sim import (
+    BioheatSolver,
+    Grid,
+    Medium,
+    absorbed_power_density,
+    cem43,
+    cem43_rate,
+    kernels,
+)
 from hifu_sim.thermal import BLOOD_SPECIFIC_HEAT
 
 
@@ -94,3 +102,114 @@ def test_unstable_thermal_step_rejected():
     solver = BioheatSolver(grid, medium)
     with pytest.raises(ValueError, match="stability"):
         solver.simulate(np.zeros(grid.shape), 1.0, dt=10 * solver.stable_dt())
+
+
+def test_axisymmetric_conduction_matches_3d_gaussian():
+    """On the (x, r) grid a Gaussian hot spot spreads as the 3D heat kernel:
+    variance s0^2 + 2 kappa t per axis, peak scaled by (s0^2 / s^2)^(3/2), heat conserved."""
+    grid = Grid(81, 50, 2e-4, axisymmetric=True)
+    medium = Medium.homogeneous(grid, "soft_tissue")
+    medium.perfusion[...] = 0.0
+    solver = BioheatSolver(grid, medium)
+    xx, rr = grid.mesh()
+    cx = grid.x[40]
+    s0 = 4 * grid.dx
+    amp = 10.0
+    rise0 = amp * np.exp(-((xx - cx) ** 2 + rr**2) / (2 * s0**2))
+    t_cool = 1.0
+    res = solver.simulate(
+        np.zeros(grid.shape), heating_time=0.0, cooling_time=t_cool,
+        initial_temperature=37.0 + rise0,
+    )
+    assert res.times[-1] == pytest.approx(t_cool, rel=1e-12)
+    rho_c = medium.density[0, 0] * medium.specific_heat[0, 0]
+    kappa = medium.thermal_conductivity[0, 0] / rho_c
+    vol = grid.cell_volumes()
+    rise = res.temperature_final - 37.0
+    assert (rise * vol).sum() == pytest.approx((rise0 * vol).sum(), rel=1e-3)
+    s2 = s0**2 + 2 * kappa * t_cool
+    second_moment = (rise * vol * ((xx - cx) ** 2 + rr**2)).sum() / (rise * vol).sum()
+    assert second_moment == pytest.approx(3 * s2, rel=1e-2)
+    assert rise.max() == pytest.approx(amp * (s0**2 / s2) ** 1.5, rel=1e-2)
+
+
+def test_heating_and_cooling_end_exactly_on_time():
+    grid, medium = _uniform_tissue()
+    q = 2e5
+    res = BioheatSolver(grid, medium).simulate(
+        np.full(grid.shape, q), heating_time=1.0, cooling_time=0.7, dt=0.3, conduction=False
+    )
+    assert res.heating_time == pytest.approx(1.0, rel=1e-12)
+    assert res.times[-1] == pytest.approx(1.7, rel=1e-12)
+    assert np.all(res.times[1:] > res.times[:-1])
+    rho_c = medium.density[0, 0] * medium.specific_heat[0, 0]
+    assert res.temperature_end_of_heating[5, 5] == pytest.approx(37.0 + q / rho_c)
+
+
+@pytest.mark.parametrize(
+    ("duty", "period", "dt"),
+    [(0.3, None, 0.05), (0.25, 0.4, 0.05), (0.37, 0.23, 0.05), (0.5, 0.01, 0.03)],
+)
+def test_pulsed_heating_delivers_duty_cycle_times_energy(duty, period, dt):
+    """Pulses that do not line up with the steps still deliver exactly Q times the on-time."""
+    grid, medium = _uniform_tissue()
+    q, t_heat = 2e5, 3.0
+    res = BioheatSolver(grid, medium).simulate(
+        np.full(grid.shape, q), heating_time=t_heat, dt=dt, conduction=False,
+        duty_cycle=duty, pulse_period=period,
+    )
+    rho_c = medium.density[0, 0] * medium.specific_heat[0, 0]
+    if period is None:
+        on_time = duty * t_heat
+    else:  # whole periods plus the on part of the last, partial one
+        n_full = math.floor(t_heat / period)
+        on_time = n_full * duty * period + min(t_heat - n_full * period, duty * period)
+    expected = 37.0 + q * on_time / rho_c
+    assert res.temperature_end_of_heating[5, 5] == pytest.approx(expected, rel=1e-9)
+
+
+def test_pulses_produce_sawtooth_temperature():
+    grid, medium = _uniform_tissue()
+    q = 2e5
+    res = BioheatSolver(grid, medium).simulate(
+        np.full(grid.shape, q), heating_time=2.0, dt=0.01, conduction=False,
+        duty_cycle=0.5, pulse_period=1.0,
+    )
+    rise = np.diff(res.probe_temperature)
+    on = res.times[1:] - 1e-9
+    heating_steps = (on % 1.0) < 0.5
+    assert np.all(rise[heating_steps & (res.times[1:] <= 2.0)] > 0)
+    assert np.allclose(rise[~heating_steps & (res.times[1:] <= 2.0)], 0.0)
+
+
+def test_pulse_settings_validated():
+    grid, medium = _uniform_tissue()
+    solver = BioheatSolver(grid, medium)
+    with pytest.raises(ValueError, match="duty_cycle"):
+        solver.simulate(np.zeros(grid.shape), 1.0, duty_cycle=1.5)
+    with pytest.raises(ValueError, match="pulse_period"):
+        solver.simulate(np.zeros(grid.shape), 1.0, duty_cycle=0.5, pulse_period=0.0)
+    with pytest.raises(ValueError, match="wrong shape"):
+        solver.simulate(np.zeros(grid.shape), 1.0, initial_temperature=np.zeros((3, 3)))
+
+
+@pytest.mark.skipif(not kernels.NUMBA_AVAILABLE, reason="numba not installed")
+@pytest.mark.parametrize("axisymmetric", [False, True])
+def test_numba_bioheat_matches_numpy(axisymmetric):
+    grid = Grid(40, 30, 2e-4, axisymmetric=axisymmetric)
+    medium = Medium.homogeneous(grid, "soft_tissue")
+    medium.thermal_conductivity[25:, :] = 0.2  # a fat-like layer: interface fluxes
+    medium.perfusion[:, 20:] = 0.0
+    xx, yy = grid.mesh()
+    q = 2e8 * np.exp(-((xx - grid.x[20]) ** 2 + (yy - grid.y[3]) ** 2) / (2 * (5 * grid.dx) ** 2))
+    runs = {
+        b: BioheatSolver(grid, medium, backend=b).simulate(
+            q, heating_time=0.5, cooling_time=0.2, duty_cycle=0.6, pulse_period=0.1
+        )
+        for b in ("numpy", "numba")
+    }
+    a, b = runs["numpy"], runs["numba"]
+    assert a.temperature_max.max() > 43.0  # the dose takes both branches of R
+    for name in ("temperature_final", "temperature_max", "temperature_end_of_heating", "cem43"):
+        np.testing.assert_allclose(getattr(b, name), getattr(a, name), rtol=1e-11, atol=1e-12)
+    np.testing.assert_allclose(b.probe_temperature, a.probe_temperature, rtol=1e-12)
