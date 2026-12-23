@@ -1,7 +1,7 @@
 # hifu-sim
 
 [![CI](https://github.com/Shgabnaz1377/hifu-sim/actions/workflows/ci.yml/badge.svg)](https://github.com/Shgabnaz1377/hifu-sim/actions/workflows/ci.yml)
-![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)
+![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 **hifu-sim** simulates high-intensity focused ultrasound (HIFU) in heterogeneous tissue.
@@ -31,7 +31,7 @@ power into a temperature rise and a CEM43 thermal dose.
   O'Neil's bowl solution, the Rayleigh integral, the Fubini solution for harmonics, energy
   balance, PML energy decay, the CFL bound, Pennes and CEM43. The suite runs in 40 to 60 s.
 * **Tooling:** typed `src/` package, YAML configs, a `hifu-sim` CLI, three executed example
-  notebooks, and CI running ruff, mypy and pytest on Python 3.11 and 3.12.
+  notebooks, and CI running ruff, mypy and pytest on Python 3.11 to 3.13 and executing the notebooks.
 
 ---
 
