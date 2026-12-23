@@ -13,6 +13,7 @@ dose is expressed in cumulative equivalent minutes at 43 degC (Sapareto & Dewey,
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -124,7 +125,10 @@ class BioheatSolver:
         denom = 2.0 * k * (1.0 / dx**2 + 1.0 / dy**2) + self.perf
         return float(safety * np.min(self.rho_c / denom))
 
-    def _rhs(self, temp: FloatArray, q: FloatArray, t_boundary: float) -> FloatArray:
+    def _rhs(
+        self, temp: FloatArray, q: FloatArray, t_boundary: float,
+        perf: FloatArray | None = None,
+    ) -> FloatArray:
         dx, dy = self.grid.dx, self.grid.spacing_y
         tp = np.pad(temp, 1, mode="constant", constant_values=t_boundary)
         fx = self.kx * (tp[1:, 1:-1] - tp[:-1, 1:-1]) / dx  # flux on x faces (nx+1, ny)
@@ -133,7 +137,8 @@ class BioheatSolver:
         if self._inv_r is not None:
             div_y *= self._inv_r
         div = (fx[1:] - fx[:-1]) / dx + div_y
-        rhs: FloatArray = (div - self.perf * (temp - self.t_arterial) + q) / self.rho_c
+        perf = self.perf if perf is None else perf
+        rhs: FloatArray = (div - perf * (temp - self.t_arterial) + q) / self.rho_c
         return rhs
 
     def simulate(
@@ -141,12 +146,13 @@ class BioheatSolver:
         heat_source: FloatArray,
         heating_time: float,
         cooling_time: float = 0.0,
-        initial_temperature: float | None = None,
+        initial_temperature: float | FloatArray | None = None,
         dt: float | None = None,
         probe: tuple[int, int] | None = None,
         conduction: bool = True,
         duty_cycle: float = 1.0,
         pulse_period: float | None = None,
+        perfusion_shutdown: float | None = None,
     ) -> ThermalResult:
         """Heat with ``heat_source`` [W/m^3] for ``heating_time`` s, then cool.
 
@@ -161,9 +167,46 @@ class BioheatSolver:
         applies the source scaled by the fraction of the step it was on, so the delivered
         energy is exact even when the pulses are not a whole number of steps. The time
         step is shrunk slightly so heating and cooling end exactly on time.
+
+        ``perfusion_shutdown`` (a dose in CEM43 minutes, e.g. 240) stops blood perfusion
+        for good in every cell once its dose reaches that value, a simple model of the
+        vascular shutdown seen in coagulated tissue.
         """
-        if heat_source.shape != self.grid.shape:
-            raise ValueError("heat source has the wrong shape")
+        return self.simulate_sequence(
+            [(heat_source, heating_time)], cooling_time=cooling_time,
+            initial_temperature=initial_temperature, dt=dt, probe=probe, conduction=conduction,
+            duty_cycle=duty_cycle, pulse_period=pulse_period,
+            perfusion_shutdown=perfusion_shutdown,
+        )
+
+    def simulate_sequence(
+        self,
+        sonications: Sequence[tuple[FloatArray, float]],
+        cooling_time: float = 0.0,
+        initial_temperature: float | FloatArray | None = None,
+        dt: float | None = None,
+        probe: tuple[int, int] | None = None,
+        conduction: bool = True,
+        duty_cycle: float = 1.0,
+        pulse_period: float | None = None,
+        perfusion_shutdown: float | None = None,
+    ) -> ThermalResult:
+        """Apply a sequence of ``(heat_source, duration)`` sonications, then cool.
+
+        This models treating a volume by moving the focus from point to point (for
+        example the heat sources of several steered CW runs) or a change of power during a
+        treatment. A zero heat source gives a pause. Pulsing restarts with each
+        sonication; ``heating_time`` in the result is the total duration of all of them.
+        The default probe is the cell with the largest total heat. Other arguments as in
+        :meth:`simulate`.
+        """
+        if not sonications:
+            raise ValueError("give at least one sonication")
+        for q_k, t_k in sonications:
+            if q_k.shape != self.grid.shape:
+                raise ValueError("heat source has the wrong shape")
+            if t_k < 0.0:
+                raise ValueError("sonication durations must be non-negative")
         if not 0.0 <= duty_cycle <= 1.0:
             raise ValueError("duty_cycle must be in [0, 1]")
         if pulse_period is not None and pulse_period <= 0.0:
@@ -182,22 +225,32 @@ class BioheatSolver:
         dt = self.stable_dt() if dt is None else dt
         if conduction and dt > self.stable_dt(safety=1.0):
             raise ValueError(f"thermal dt={dt:.3g} s exceeds the explicit stability limit")
-        n_heat = int(np.ceil(heating_time / dt - 1e-9))
-        n_cool = int(np.ceil(cooling_time / dt - 1e-9))
-        dt_heat = heating_time / n_heat if n_heat else dt
-        dt_cool = cooling_time / n_cool if n_cool else dt
+
+        def plan(duration: float) -> tuple[int, float]:
+            n = int(np.ceil(duration / dt - 1e-9))
+            return n, (duration / n if n else dt)
+
+        zero = np.zeros_like(temp)
+        # (heat source, steps, step length, pulsed?)
+        segments = [(q_k, *plan(t_k), True) for q_k, t_k in sonications]
+        segments.append((zero, *plan(cooling_time), False))
+        n_total = sum(seg[1] for seg in segments)
+        n_heat = n_total - segments[-1][1]
+        heating_time = float(sum(t_k for _, t_k in sonications))
         if probe is None:
-            pi, pj = np.unravel_index(int(np.argmax(heat_source)), heat_source.shape)
+            total = np.sum([q_k * t_k for q_k, t_k in sonications], axis=0)
+            if not np.any(total):
+                total = sonications[0][0]
+            pi, pj = np.unravel_index(int(np.argmax(total)), total.shape)
             probe = (int(pi), int(pj))
 
         tmax = temp.copy()
         dose = np.zeros(self.grid.shape)
-        zero = np.zeros_like(temp)
-        times = np.empty(n_heat + n_cool + 1)
-        trace = np.empty(n_heat + n_cool + 1)
+        times = np.empty(n_total + 1)
+        trace = np.empty(n_total + 1)
         times[0], trace[0] = 0.0, temp[probe]
         t_heat_end = temp.copy()
-        fused = kernels.bioheat_numba if self.backend == "numba" else None
+        fused = kernels.bioheat_numba if self.backend == "numba" and conduction else None
         buf = np.empty_like(temp)
         inv_rho_c = 1.0 / self.rho_c
         inv_r = (
@@ -206,37 +259,40 @@ class BioheatSolver:
         )
         inv_dx2 = 1.0 / self.grid.dx**2
         inv_dy2 = 1.0 / self.grid.spacing_y**2
-        t = 0.0
-        for n in range(n_heat + n_cool):
-            if n < n_heat:
-                step = dt_heat
-                t_next = (n + 1) * dt_heat
-                frac = (
-                    pulse_on_time(t_next, duty_cycle, pulse_period)
-                    - pulse_on_time(t, duty_cycle, pulse_period)
-                ) / step
-                q = heat_source if frac == 1.0 else heat_source * frac
-            else:
-                step = dt_cool
-                t_next = heating_time + (n + 1 - n_heat) * dt_cool
-                q = zero
-            if conduction and fused is not None:
-                fused(temp, buf, q, self.kx, self.ky, inv_r, self.perf, inv_rho_c,
-                      self.t_arterial, t_boundary, inv_dx2, inv_dy2, step, tmax, dose,
-                      step / 60.0)
-                temp, buf = buf, temp
-            elif conduction:
-                temp = temp + step * self._rhs(temp, q, t_boundary)
-            else:
-                temp = temp + step * (q - self.perf * (temp - self.t_arterial)) / self.rho_c
-            if not (conduction and fused is not None):
-                np.maximum(tmax, temp, out=tmax)
-                dose += cem43_rate(temp) * (step / 60.0)
-            t = t_next
-            times[n + 1] = t
-            trace[n + 1] = temp[probe]
-            if n == n_heat - 1:
-                t_heat_end = temp.copy()
+        perf = self.perf.copy() if perfusion_shutdown is not None else self.perf
+        t_start = 0.0
+        n = 0
+        for q_seg, n_seg, step, pulsed in segments:
+            for m in range(n_seg):
+                if pulsed:
+                    frac = (
+                        pulse_on_time((m + 1) * step, duty_cycle, pulse_period)
+                        - pulse_on_time(m * step, duty_cycle, pulse_period)
+                    ) / step
+                    q = q_seg if frac == 1.0 else q_seg * frac
+                else:
+                    q = q_seg
+                if fused is not None:
+                    fused(temp, buf, q, self.kx, self.ky, inv_r, perf, inv_rho_c,
+                          self.t_arterial, t_boundary, inv_dx2, inv_dy2, step, tmax, dose,
+                          step / 60.0)
+                    temp, buf = buf, temp
+                else:
+                    if conduction:
+                        rhs = self._rhs(temp, q, t_boundary, perf)
+                    else:
+                        rhs = (q - perf * (temp - self.t_arterial)) / self.rho_c
+                    temp = temp + step * rhs
+                    np.maximum(tmax, temp, out=tmax)
+                    dose += cem43_rate(temp) * (step / 60.0)
+                if perfusion_shutdown is not None:
+                    perf[dose >= perfusion_shutdown] = 0.0
+                n += 1
+                times[n] = t_start + (m + 1) * step
+                trace[n] = temp[probe]
+                if n == n_heat:
+                    t_heat_end = temp.copy()
+            t_start += n_seg * step
         return ThermalResult(
             times=times,
             probe_temperature=trace,
@@ -245,8 +301,8 @@ class BioheatSolver:
             temperature_end_of_heating=t_heat_end,
             temperature_final=temp,
             cem43=dose,
-            dt=dt_heat,
-            heating_time=n_heat * dt_heat,
+            dt=segments[0][2],
+            heating_time=heating_time,
             duty_cycle=duty_cycle,
             pulse_period=pulse_period,
         )

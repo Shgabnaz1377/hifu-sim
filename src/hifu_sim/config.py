@@ -97,6 +97,7 @@ class ThermalConfig:
     initial_temperature: float = 37.0
     duty_cycle: float = 1.0
     pulse_period: float | None = None  # [s]; None with duty_cycle < 1 = time-averaged
+    perfusion_shutdown: float | None = None  # CEM43 dose [min] that stops perfusion
 
 
 @dataclass
@@ -175,7 +176,7 @@ class RunConfig:
             d,
             "thermal",
             {"enabled", "heating_time", "cooling_time", "initial_temperature", "duty_cycle",
-             "pulse_period"},
+             "pulse_period", "perfusion_shutdown"},
         )
         thermal = ThermalConfig(
             enabled=bool(th.get("enabled", True)),
@@ -186,6 +187,9 @@ class RunConfig:
             ),
             duty_cycle=float(th.get("duty_cycle", 1.0)),
             pulse_period=None if th.get("pulse_period") is None else float(th["pulse_period"]),
+            perfusion_shutdown=(
+                None if th.get("perfusion_shutdown") is None else float(th["perfusion_shutdown"])
+            ),
         )
         if not 0.0 <= thermal.duty_cycle <= 1.0:
             raise ValueError("thermal.duty_cycle must be between 0 and 1")
@@ -364,6 +368,7 @@ def run(
             initial_temperature=config.thermal.initial_temperature,
             duty_cycle=config.thermal.duty_cycle,
             pulse_period=config.thermal.pulse_period,
+            perfusion_shutdown=config.thermal.perfusion_shutdown,
         )
         metrics["temperature_max_C"] = float(np.max(thermal_result.temperature_max))
         metrics["cem43_max_min"] = float(np.max(thermal_result.cem43))
