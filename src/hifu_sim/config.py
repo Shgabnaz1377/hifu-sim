@@ -14,7 +14,7 @@ import numpy as np
 import yaml
 
 from .analysis import focal_metrics, lesion_metrics
-from .grid import Grid
+from .grid import FloatArray, Grid
 from .medium import Medium, Region
 from .pml import PML
 from .solver import CWResult, Simulation
@@ -69,6 +69,8 @@ class SourceConfig:
     steer: tuple[float, float] = (0.0, 0.0)
     ramp_cycles: float = 3.0
     power: float | None = None  # [W] (axisymmetric) or [W/m] (planar); sets the amplitude
+    # steering offsets sonicated in turn, each for thermal.heating_time (empty: one point)
+    scan: list[tuple[float, float]] = field(default_factory=list)
 
 
 @dataclass
@@ -140,9 +142,11 @@ class RunConfig:
         s = _take(
             d, "source",
             {"frequency", "amplitude", "radius", "aperture_deg", "n_elements", "focus", "steer",
-             "ramp_cycles", "power"},
+             "ramp_cycles", "power", "scan"},
         )
-        if "power" in s and "amplitude" in s:
+        if s.get("scan") and any(float(v) != 0.0 for v in s.get("steer", (0.0, 0.0))):
+            raise ValueError("source.scan replaces source.steer; give only one of them")
+        if s.get("power") is not None and s.get("amplitude") is not None:
             raise ValueError("give either source.amplitude or source.power, not both")
         source = SourceConfig(
             frequency=float(s.get("frequency", SourceConfig.frequency)),
@@ -154,6 +158,7 @@ class RunConfig:
             steer=_pair(s.get("steer", SourceConfig.steer), "source.steer"),
             ramp_cycles=float(s.get("ramp_cycles", SourceConfig.ramp_cycles)),
             power=None if s.get("power") is None else float(s["power"]),
+            scan=[_pair(pt, "source.scan") for pt in (s.get("scan") or [])],
         )
 
         sim = _take(
@@ -239,6 +244,7 @@ class Setup:
     simulation: Simulation
     c0: float = 1500.0  # sound speed and density at the source [m/s], [kg/m^3]
     rho0: float = 1000.0
+    scan: list[tuple[float, float]] = field(default_factory=list)  # steering offsets [m]
 
 
 def build(config: RunConfig, backend: str | None = None) -> Setup:
@@ -270,7 +276,9 @@ def build(config: RunConfig, backend: str | None = None) -> Setup:
             transducer, amplitude=transducer.amplitude_for_power(s.power, c0, rho0)
         )
     sim.add_source(transducer.to_source(grid, c0))
-    setup = Setup(grid, medium, pml, transducer, sim, c0, rho0)
+    if grid.axisymmetric and any(sy != 0.0 for _, sy in s.scan):
+        raise ValueError("an axisymmetric bowl can only scan along the axis (y offsets = 0)")
+    setup = Setup(grid, medium, pml, transducer, sim, c0, rho0, list(s.scan))
     for message in check_setup(setup):
         warnings.warn(message, UserWarning, stacklevel=2)
     return setup
@@ -297,17 +305,21 @@ def check_setup(setup: Setup) -> list[str]:
             f"only {ppw:.1f} grid points per wavelength in the slowest material "
             f"(order-{sim.order} stencil wants at least {need:.0f}); reduce grid.spacing"
         )
-    tx, ty = tr.target
     lx, ly = grid.size
     ax = setup.pml.nx_cells * grid.dx
     ay = setup.pml.ny_cells * grid.spacing_y
     y_lo = 0.0 if grid.axisymmetric else ay
-    if not (ax <= tx <= lx - ax and y_lo <= ty <= ly - ay):
-        out.append(
-            f"the focus/steering target ({tx * 1e3:.1f}, {ty * 1e3:.1f}) mm lies outside the "
-            "simulated region or inside the PML"
-        )
-    if not grid.axisymmetric and any(s != 0.0 for s in tr.steer):
+    targets = [tr.target] + [
+        (tr.focus[0] + sx, tr.focus[1] + sy) for sx, sy in setup.scan
+    ]
+    for tx, ty in targets:
+        if not (ax <= tx <= lx - ax and y_lo <= ty <= ly - ay):
+            out.append(
+                f"the focus/steering target ({tx * 1e3:.1f}, {ty * 1e3:.1f}) mm lies outside "
+                "the simulated region or inside the PML"
+            )
+    steered = any(s != 0.0 for s in tr.steer) or any(v != 0.0 for pt in setup.scan for v in pt)
+    if not grid.axisymmetric and steered:
         pitch = tr.arc_length() / tr.n_elements
         half_wavelength = 0.5 * setup.medium.c_min / tr.frequency
         if pitch > half_wavelength:
@@ -340,14 +352,35 @@ def run(
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     setup = build(config, backend)
-    acoustic = setup.simulation.run_cw(
-        t_end=config.simulation.t_end,
-        record_periods=config.simulation.record_cycles,
-        harmonics=config.simulation.harmonics,
-        ramp_cycles=config.source.ramp_cycles,
-        progress=progress,
-    )
-    metrics = focal_metrics(acoustic, setup.transducer)
+
+    def run_acoustic() -> CWResult:
+        return setup.simulation.run_cw(
+            t_end=config.simulation.t_end,
+            record_periods=config.simulation.record_cycles,
+            harmonics=config.simulation.harmonics,
+            ramp_cycles=config.source.ramp_cycles,
+            progress=progress,
+        )
+
+    scan_sources: list[FloatArray] = []
+    if not setup.scan:
+        acoustic = run_acoustic()
+        metrics = focal_metrics(acoustic, setup.transducer)
+    else:
+        # one CW run per focus position; the first one is the reported acoustic field
+        sim = setup.simulation
+        for k, steer in enumerate(setup.scan):
+            tr_k = dataclasses.replace(setup.transducer, steer=steer)
+            sim.clear_sources()
+            sim.add_source(tr_k.to_source(setup.grid, setup.c0))
+            res_k = run_acoustic()
+            if k == 0:
+                acoustic = res_k
+                metrics = focal_metrics(acoustic, tr_k)
+            scan_sources.append(sim.heat_source(res_k))
+            peak = float(np.max(res_k.amplitude[res_k.interior]))
+            metrics[f"scan{k}_peak_amplitude_Pa"] = peak
+        metrics["scan_points"] = float(len(setup.scan))
     metrics["source_amplitude_Pa"] = setup.transducer.amplitude
     metrics["source_power_W"] = setup.transducer.acoustic_power(setup.c0, setup.rho0)
 
@@ -361,9 +394,15 @@ def run(
             setup.grid, setup.medium, config.thermal.initial_temperature,
             backend=setup.simulation.backend,
         )
-        thermal_result = bio.simulate(
-            q_interior,
-            heating_time=config.thermal.heating_time,
+        sonications = [(q_interior, config.thermal.heating_time)]
+        if scan_sources:
+            sonications = []
+            for q_k in scan_sources:
+                qi = np.zeros_like(q_k)
+                qi[acoustic.interior] = q_k[acoustic.interior]
+                sonications.append((qi, config.thermal.heating_time))
+        thermal_result = bio.simulate_sequence(
+            sonications,
             cooling_time=config.thermal.cooling_time,
             initial_temperature=config.thermal.initial_temperature,
             duty_cycle=config.thermal.duty_cycle,
@@ -397,6 +436,9 @@ def run(
     }
     if acoustic.harmonics is not None:
         arrays["harmonic_amplitudes"] = acoustic.harmonics
+    if scan_sources:
+        arrays["scan_offsets"] = np.array(setup.scan)
+        arrays["scan_heat_sources"] = np.stack(scan_sources)
     if thermal_result is not None:
         arrays.update(
             temperature_max=thermal_result.temperature_max,

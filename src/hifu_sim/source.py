@@ -210,10 +210,10 @@ class ArcTransducer:
     def to_source(self, grid: Grid, c0: float, subcell: bool = True) -> PressureSource:
         """Rasterise the arc onto ``grid``.
 
-        The arc is sampled at ``dx / 8`` spacing and each sample is assigned to the
-        cell containing it. A cell's weight is the arc length it contains divided by
-        ``dx``, so the total source strength per unit arc length is independent of how
-        the staircase falls on the grid.
+        The arc is sampled at the midpoints of pieces at most ``dx / 8`` long and each
+        sample is assigned to the cell containing it. A cell's weight is the arc length
+        it contains divided by ``dx``, so the total source strength per unit arc length
+        is independent of how the staircase falls on the grid.
 
         With ``subcell=True`` each cell also gets a small extra delay, the mean distance
         along the inward normal from its arc samples to the cell centre divided by
@@ -224,9 +224,17 @@ class ArcTransducer:
         """
         self._check_grid(grid)
         ds = min(grid.dx, grid.spacing_y) / 8.0
-        n = max(math.ceil(self.arc_length() / ds) + 1, 2)
-        x, y, theta = self.arc_points(n)
-        seg = self.arc_length() / (n - 1)
+        # midpoint rule: n samples, each standing for an arc piece of length seg. (Sampling
+        # the end points instead counted one piece too many, and an end point lying
+        # exactly on a cell face made the staircase asymmetric about the arc's axis.)
+        n = max(math.ceil(self.arc_length() / ds), 2)
+        n += n % 2  # even, so that no sample sits on the arc's axis (theta = 0), which
+        # is often a cell face
+        dtheta = (self.half_angle - self._theta_min) / n
+        theta = self._theta_min + (np.arange(n) + 0.5) * dtheta
+        x = self.focus[0] - self.radius * np.cos(theta)
+        y = self.focus[1] + self.radius * np.sin(theta)
+        seg = self.arc_length() / n
         i = np.floor(x / grid.dx).astype(np.intp)
         j = np.floor(y / grid.spacing_y).astype(np.intp)
         if np.min(i) < 0 or np.min(j) < 0 or np.max(i) >= grid.nx or np.max(j) >= grid.ny:

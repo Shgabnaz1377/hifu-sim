@@ -1,0 +1,46 @@
+# The tissue_layer.yaml set-up, driven a little harder (0.7 MPa), treating a line instead
+# of a point: the array is steered electronically to five lateral positions 1.5 mm apart
+# and dwells 2 s at each, so the individual lesions merge into one strip. 64 elements keep
+# the pitch below half a wavelength, so steering creates no grating lobes. One CW run is
+# made per position; the bioheat solver then applies the five heat sources in turn.
+name: tissue_scan
+description: Electronic scan of five focal points in soft tissue, 2 s each.
+
+grid:
+  size: [0.050, 0.044]
+  spacing: 1.0e-4
+
+pml:
+  thickness: 20
+
+medium:
+  background: water
+  regions:
+    - kind: layer
+      material: soft_tissue
+      x_min: 0.018
+      x_max: 1.0
+
+source:
+  frequency: 1.0e6
+  amplitude: 7.0e5
+  radius: 0.030
+  aperture_deg: 70
+  n_elements: 64
+  focus: [0.038, 0.022]
+  scan:
+    - [0.0, -0.003]
+    - [0.0, -0.0015]
+    - [0.0, 0.0]
+    - [0.0, 0.0015]
+    - [0.0, 0.003]
+
+simulation:
+  cfl: 0.3
+  record_cycles: 4
+
+thermal:
+  enabled: true
+  heating_time: 2.0        # s at each scan position
+  cooling_time: 6.0
+  initial_temperature: 37.0

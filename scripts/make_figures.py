@@ -100,7 +100,7 @@ def steering_sweep(metrics: dict[str, object]) -> None:
 
 
 def config_runs(metrics: dict[str, object], tmp: Path) -> None:
-    for name in ("tissue_layer", "bone_inclusion", "bowl_tissue"):
+    for name in ("tissue_layer", "bone_inclusion", "bowl_tissue", "tissue_scan"):
         cfg = load_config(ROOT / "configs" / f"{name}.yaml")
         result = run(cfg, tmp / name, plots=False)
         metrics[name] = result.metrics
