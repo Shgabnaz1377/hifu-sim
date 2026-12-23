@@ -10,6 +10,14 @@ stepping. The pressure is split into ``px + py`` so that a perfectly matched lay
 with damping ``sigma_x(x)`` and ``sigma_y(y)`` can be applied per direction. Damping
 terms are integrated semi-implicitly (Crank-Nicolson on the decay term), which is
 unconditionally stable for any ``sigma`` or ``eta``.
+
+On an axisymmetric grid (``Grid(axisymmetric=True)``) ``y`` is the radius ``r`` and the
+divergence gains its cylindrical form ``du_x/dx + (1/r) d(r u_r)/dr``. The solver then
+stores ``w = r u_r`` on the radial faces instead of ``u_r``; the velocity update for
+``w`` is the Cartesian one with its coefficient multiplied by ``r`` (constant in time),
+and the pressure update divides by the cell-centre radius. The same kernels therefore
+serve both geometries, and ``w = 0`` on the face ``r = 0`` is exactly the symmetry
+condition.
 """
 
 from __future__ import annotations
@@ -55,7 +63,7 @@ class CWResult:
 
     @property
     def interior(self) -> tuple[slice, slice]:
-        return self.pml.interior(self.grid.shape)
+        return self.pml.interior(self.grid.shape, self.grid.axisymmetric)
 
     def peak_location(self, mask: NDArray[np.bool_] | None = None) -> tuple[float, float]:
         """``(x, y)`` [m] of the largest amplitude outside the PML (and inside ``mask``)."""
@@ -105,8 +113,9 @@ class Simulation:
         self.medium = medium
         self.frequency = float(frequency)
         self.pml = pml if pml is not None else PML()
+        ny_layers = 1 if grid.axisymmetric else 2
         if 2 * self.pml.nx_cells >= grid.nx or (
-            self.pml.ny_cells > 0 and 2 * self.pml.ny_cells >= grid.ny
+            self.pml.ny_cells > 0 and ny_layers * self.pml.ny_cells >= grid.ny
         ):
             raise ValueError("PML is thicker than half the grid")
 
@@ -139,8 +148,11 @@ class Simulation:
         c_ref = m.c_max
         sx_c = self.pml.profile(g.nx, self.pml.nx_cells, dx, c_ref, staggered=False)
         sx_f = self.pml.profile(g.nx, self.pml.nx_cells, dx, c_ref, staggered=True)[1:-1]
-        sy_c = self.pml.profile(g.ny, self.pml.ny_cells, dy, c_ref, staggered=False)
-        sy_f = self.pml.profile(g.ny, self.pml.ny_cells, dy, c_ref, staggered=True)[1:-1]
+        low = not g.axisymmetric
+        sy_c = self.pml.profile(g.ny, self.pml.ny_cells, dy, c_ref, staggered=False, low=low)
+        sy_f = self.pml.profile(
+            g.ny, self.pml.ny_cells, dy, c_ref, staggered=True, low=low
+        )[1:-1]
 
         rho = m.density
         rho_fx = 0.5 * (rho[1:, :] + rho[:-1, :])
@@ -160,6 +172,10 @@ class Simulation:
         apx, cpx = a, b * bulk / dx
         a, b = decay(sy_c[None, :] + eta)
         apy, cpy = a, b * bulk / dy
+        if g.axisymmetric:
+            # w = r u_r on the radial faces; (1/r) d(w)/dr at the cell centres
+            cuy = cuy * g.y_faces[None, 1:-1]
+            cpy = cpy / g.y[None, :]
 
         def c64(arr: FloatArray) -> FloatArray:
             return np.ascontiguousarray(arr, dtype=np.float64)
@@ -174,7 +190,8 @@ class Simulation:
         i, j = np.unravel_index(source.indices, self.grid.shape)
         ax, ay = self.pml.nx_cells, self.pml.ny_cells
         nx, ny = self.grid.shape
-        if np.any((i < ax) | (i >= nx - ax) | (j < ay) | (j >= ny - ay)):
+        ay_low = 0 if self.grid.axisymmetric else ay
+        if np.any((i < ax) | (i >= nx - ax) | (j < ay_low) | (j >= ny - ay)):
             raise ValueError("source cells overlap the PML; move the source inwards")
         c = self.medium.sound_speed.ravel()[source.indices]
         # 1D jump condition p = S dx / (2c), times cos(k dx / 2): on the staggered grid a
@@ -223,16 +240,39 @@ class Simulation:
             if callback is not None:
                 callback(self)
 
+    @property
+    def velocity_y(self) -> FloatArray:
+        """Lateral (planar) or radial (axisymmetric) particle velocity on the y faces.
+
+        In axisymmetric runs the solver stores ``r u_r``; this property divides by
+        ``r`` (the value on the axis face is zero by symmetry).
+        """
+        uy = self.fields.uy
+        if not self.grid.axisymmetric:
+            return uy
+        r = self.grid.y_faces
+        out = np.zeros_like(uy)
+        out[:, 1:] = uy[:, 1:] / r[None, 1:]
+        return out
+
     def energy(self) -> float:
-        """Total acoustic energy per unit length in z [J/m]."""
-        m, f = self.medium, self.fields
+        """Total acoustic energy [J], per unit length in z for planar grids [J/m]."""
+        m, f, g = self.medium, self.fields, self.grid
         p = f.pressure
         rho = m.density
-        potential = np.sum(p**2 / (2.0 * rho * m.sound_speed**2))
+        vol = g.cell_volumes()
+        potential = np.sum(vol * p**2 / (2.0 * rho * m.sound_speed**2))
         rho_fx = 0.5 * (rho[1:, :] + rho[:-1, :])
         rho_fy = 0.5 * (rho[:, 1:] + rho[:, :-1])
-        kinetic = 0.5 * np.sum(rho_fx * f.ux[1:-1] ** 2) + 0.5 * np.sum(rho_fy * f.uy[:, 1:-1] ** 2)
-        return float((potential + kinetic) * self.grid.dx * self.grid.spacing_y)
+        kinetic_x = 0.5 * np.sum(vol[1:, :] * rho_fx * f.ux[1:-1] ** 2)
+        area = g.dx * g.spacing_y
+        if g.axisymmetric:
+            # (1/2) rho u_r^2 * 2 pi r dx dr with u_r = w / r
+            r_f = g.y_faces[None, 1:-1]
+            kinetic_y = np.pi * area * np.sum(rho_fy * f.uy[:, 1:-1] ** 2 / r_f)
+        else:
+            kinetic_y = 0.5 * area * np.sum(rho_fy * f.uy[:, 1:-1] ** 2)
+        return float(potential + kinetic_x + kinetic_y)
 
     def record(self, n_steps: int, flat_indices: Sequence[int]) -> tuple[FloatArray, FloatArray]:
         """Run ``n_steps`` and return ``(t, traces)`` with ``traces[k, n]`` = p at point k."""

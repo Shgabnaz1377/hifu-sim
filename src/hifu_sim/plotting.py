@@ -81,39 +81,57 @@ def style() -> Any:
 def _extent_mm(
     result: CWResult,
 ) -> tuple[tuple[float, float, float, float], tuple[slice, slice]]:
+    """Image extent [mm] of the non-PML region (mirrored about the axis if axisymmetric)."""
     sl = result.interior
     x = result.grid.x[sl[0]] * 1e3
     y = result.grid.y[sl[1]] * 1e3
     dx, dy = result.grid.dx * 1e3 / 2, result.grid.spacing_y * 1e3 / 2
-    return (x[0] - dx, x[-1] + dx, y[0] - dy, y[-1] + dy), sl
+    y_lo = -(y[-1] + dy) if result.grid.axisymmetric else y[0] - dy
+    return (x[0] - dx, x[-1] + dx, y_lo, y[-1] + dy), sl
+
+
+def _for_display(data: np.ndarray, result: CWResult) -> np.ndarray:
+    """Crop the PML; for axisymmetric runs, mirror the half-plane about the axis."""
+    d = data[result.interior]
+    if result.grid.axisymmetric:
+        d = np.concatenate([d[:, ::-1], d], axis=1)
+    return d
+
+
+def _y_label(result: CWResult) -> str:
+    return "radial r [mm]" if result.grid.axisymmetric else "lateral y [mm]"
 
 
 def show_map(
     ax: Axes, data: FloatArray, result: CWResult, cmap: Any, label: str, **kw: Any
 ) -> None:
-    extent, sl = _extent_mm(result)
+    extent, _ = _extent_mm(result)
     im = ax.imshow(
-        data[sl].T, origin="lower", extent=extent, cmap=cmap, aspect="equal",
-        interpolation="nearest", **kw,
+        _for_display(data, result).T, origin="lower", extent=extent, cmap=cmap,
+        aspect="equal", interpolation="nearest", **kw,
     )
     cb = ax.figure.colorbar(im, ax=ax, shrink=0.85, pad=0.02)
     cb.set_label(label, color=TEXT)
     cb.outline.set_edgecolor(GRID)  # type: ignore[operator]
     cb.ax.tick_params(colors=TEXT_2, labelsize=8)
     ax.set_xlabel("axial x [mm]")
-    ax.set_ylabel("lateral y [mm]")
+    ax.set_ylabel(_y_label(result))
 
 
 def plot_medium(ax: Axes, setup: Setup, result: CWResult) -> None:
     names = setup.medium.material_names
     colors = [MATERIAL_COLORS.get(n, "#9c9c9c") for n in names]
-    extent, sl = _extent_mm(result)
+    extent, _ = _extent_mm(result)
     ax.imshow(
-        setup.medium.labels[sl].T, origin="lower", extent=extent, aspect="equal",
-        cmap=ListedColormap(colors), vmin=-0.5, vmax=len(names) - 0.5, interpolation="nearest",
+        _for_display(setup.medium.labels, result).T, origin="lower", extent=extent,
+        aspect="equal", cmap=ListedColormap(colors), vmin=-0.5, vmax=len(names) - 0.5,
+        interpolation="nearest",
     )
     ex, ey = setup.transducer.element_centres()
-    ax.plot(ex * 1e3, ey * 1e3, "o", ms=3, color=TEXT, label="array elements")
+    if result.grid.axisymmetric:
+        ex, ey = np.concatenate([ex, ex]), np.concatenate([-ey, ey])
+    label = "array rings" if result.grid.axisymmetric else "array elements"
+    ax.plot(ex * 1e3, ey * 1e3, "o", ms=3, color=TEXT, label=label)
     fx, fy = setup.transducer.focus
     ax.plot(fx * 1e3, fy * 1e3, "+", ms=10, mew=2, color=TEXT)
     handles = [
@@ -123,7 +141,7 @@ def plot_medium(ax: Axes, setup: Setup, result: CWResult) -> None:
               edgecolor=GRID)
     ax.set_title("Medium and transducer", loc="left")
     ax.set_xlabel("axial x [mm]")
-    ax.set_ylabel("lateral y [mm]")
+    ax.set_ylabel(_y_label(result))
 
 
 def plot_amplitude(ax: Axes, result: CWResult, target: tuple[float, float] | None = None,
@@ -152,8 +170,11 @@ def profiles_figure(result: CWResult) -> Figure:
         axes[0].plot(result.grid.x[sl[0]] * 1e3, amp[sl[0], j], color=SERIES[0])
         axes[0].set_xlabel("axial x [mm]")
         axes[0].set_title(f"Axial profile through peak (y = {fy * 1e3:.1f} mm)", loc="left")
-        axes[1].plot(result.grid.y[sl[1]] * 1e3, amp[i, sl[1]], color=SERIES[0])
-        axes[1].set_xlabel("lateral y [mm]")
+        y_mm, lat = result.grid.y[sl[1]] * 1e3, amp[i, sl[1]]
+        if result.grid.axisymmetric:
+            y_mm, lat = np.concatenate([-y_mm[::-1], y_mm]), np.concatenate([lat[::-1], lat])
+        axes[1].plot(y_mm, lat, color=SERIES[0])
+        axes[1].set_xlabel(_y_label(result))
         axes[1].set_title(f"Lateral profile through peak (x = {fx * 1e3:.1f} mm)", loc="left")
         for ax in axes:
             ax.set_ylabel("|p| / |p|max")
@@ -171,8 +192,8 @@ def thermal_figure(result: CWResult, thermal: ThermalResult) -> Figure:
         t0 = thermal.probe_temperature[0]
         show_map(axes[0], thermal.temperature_max - t0, result, SEQ_ORANGE,
                   "max temperature rise [K]", vmin=0)
-        extent, sl = _extent_mm(result)
-        dose = thermal.cem43[sl].T
+        extent, _ = _extent_mm(result)
+        dose = _for_display(thermal.cem43, result).T
         if np.max(dose) >= 240.0:
             axes[0].contour(dose, levels=[240.0], extent=extent, colors=[TEXT], linewidths=1.2)
             axes[0].text(0.02, 0.96, "contour: CEM43 = 240 min", transform=axes[0].transAxes,
@@ -190,7 +211,8 @@ def thermal_figure(result: CWResult, thermal: ThermalResult) -> Figure:
         i, j = thermal.probe_index
         ax.set_title(
             f"At hottest-source cell (x={result.grid.x[i] * 1e3:.1f}, "
-            f"y={result.grid.y[j] * 1e3:.1f} mm)", loc="left",
+            f"{'r' if result.grid.axisymmetric else 'y'}={result.grid.y[j] * 1e3:.1f} mm)",
+            loc="left",
         )
     return fig
 

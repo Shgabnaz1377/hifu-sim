@@ -46,12 +46,19 @@ class PML:
         return (self.order + 1) * c_ref * math.log(1.0 / self.reflection) / (2.0 * length)
 
     def profile(
-        self, n: int, cells: int, spacing: float, c_ref: float, staggered: bool
+        self,
+        n: int,
+        cells: int,
+        spacing: float,
+        c_ref: float,
+        staggered: bool,
+        low: bool = True,
     ) -> FloatArray:
         """Damping [1/s] along one axis.
 
         ``staggered=False`` samples the ``n`` cell centres, ``staggered=True`` the
-        ``n + 1`` cell faces (including both outer walls).
+        ``n + 1`` cell faces (including both outer walls). ``low=False`` leaves the
+        low end of the axis undamped (used for the symmetry axis ``r = 0``).
         """
         if cells == 0:
             return np.zeros(n + 1 if staggered else n)
@@ -59,11 +66,16 @@ class PML:
         pos = pos * spacing
         length = cells * spacing
         total = n * spacing
-        depth = np.maximum(length - pos, 0.0) + np.maximum(pos - (total - length), 0.0)
+        depth = np.maximum(pos - (total - length), 0.0)
+        if low:
+            depth = depth + np.maximum(length - pos, 0.0)
         return self.sigma_max(cells, spacing, c_ref) * (depth / length) ** self.order
 
-    def interior(self, shape: tuple[int, int]) -> tuple[slice, slice]:
-        """Slices selecting the non-PML part of an array of ``shape``."""
+    def interior(self, shape: tuple[int, int], axisymmetric: bool = False) -> tuple[slice, slice]:
+        """Slices selecting the non-PML part of an array of ``shape``.
+
+        With ``axisymmetric=True`` there is no layer at ``y = 0`` (the symmetry axis).
+        """
         nx, ny = shape
         ax, ay = self.nx_cells, self.ny_cells
-        return (slice(ax, nx - ax), slice(ay, ny - ay))
+        return (slice(ax, nx - ax), slice(0 if axisymmetric else ay, ny - ay))

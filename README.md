@@ -5,25 +5,27 @@
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 **hifu-sim** simulates high-intensity focused ultrasound (HIFU) in heterogeneous tissue.
-It is a small, tested Python package. A 2D finite-difference time-domain (FDTD) solver for
-the linear acoustic wave equation computes the pressure field of a focused, electronically
-steerable arc array. A Pennes bioheat solver then turns the absorbed acoustic power into a
-temperature rise and a CEM43 thermal dose.
+It is a small, tested Python package. A finite-difference time-domain (FDTD) solver for
+the linear acoustic wave equation computes the pressure field of a focused transducer,
+either a steerable arc array on a planar 2D grid or a real 3D spherical bowl (annular
+array) on an axisymmetric grid. A Pennes bioheat solver then turns the absorbed acoustic
+power into a temperature rise and a CEM43 thermal dose.
 
 ![Focusing in water: medium, instantaneous pressure and steady-state amplitude](docs/figures/water_focus.png)
 
 * **Physics:** linear acoustics with heterogeneous sound speed, density and attenuation
   maps; split-field perfectly matched layer (PML); arc transducer with per-element delays
-  for steering; peak-pressure and intensity maps; Pennes bioheat equation and CEM43 dose.
+  for steering; axisymmetric (3D) mode with spherical bowls and annular arrays; peak-pressure and intensity maps; Pennes bioheat equation and CEM43 dose.
 * **Numerics:** staggered-grid leapfrog scheme (Yee/Virieux type), CFL-based time step,
   semi-implicit damping terms, and lock-in (single-bin DFT) extraction of steady-state
   amplitude and phase.
 * **Performance:** fully vectorised NumPy kernel with no temporaries in the hot loop, plus an
   optional multithreaded Numba kernel. If Numba is not installed, the code falls back to
   NumPy with a warning.
-* **Validation:** 74 pytest tests compare the solver with closed-form results: phase speed,
-  absorption, reflection, cylindrical spreading, focal gain, focal width, PML energy decay,
-  the CFL bound, Pennes and CEM43. The suite runs in 15 to 25 s.
+* **Validation:** 102 pytest tests compare the solver with closed-form results: phase speed,
+  absorption, reflection, cylindrical and spherical spreading, focal gain, focal width,
+  O'Neil's bowl solution, the Rayleigh integral, PML energy decay, the CFL bound, Pennes
+  and CEM43. The suite runs in 20 to 30 s.
 * **Tooling:** typed `src/` package, YAML configs, a `hifu-sim` CLI, two executed example
   notebooks, and CI running ruff, mypy and pytest on Python 3.11 and 3.12.
 
@@ -76,6 +78,29 @@ $$
 G = \frac{|\hat p(\text{focus})|}{A} = \frac{L}{\sqrt{\lambda R}}, \qquad L = 2R\theta
 \;\text{(arc length)} .
 $$
+
+### Axisymmetric (3D) mode
+
+Real HIFU transducers are spherical bowls, which focus in 3D. With
+`Grid(..., axisymmetric=True)` (or `geometry: axisymmetric` in a config) the grid is the
+meridional half-plane $(x, r)$ of a problem that is rotationally symmetric about the $x$
+axis, and the divergence takes its cylindrical form
+
+$$
+\nabla\cdot\mathbf{u} = \frac{\partial u_x}{\partial x} + \frac{1}{r}\frac{\partial (r u_r)}{\partial r} .
+$$
+
+The solver stores $w = r u_r$ on the radial faces, so the same kernels serve both
+geometries and $w = 0$ on the axis face is exactly the symmetry condition. The PML sits at
+both axial ends and the outer radius only. A `BowlTransducer` is the cap
+$0 \le \theta \le \theta_{max}$ swept around the axis; `n_elements` splits it into annular
+rings that can steer along the axis. Its focal gain is O'Neil's $G = k h$, with
+$h = R - \sqrt{R^2 - a^2}$ the depth of a cap of aperture radius $a$, and
+`oneil_on_axis()` and `rayleigh_bowl()` give the analytic on-axis curve and a direct
+quadrature of the Rayleigh integral anywhere in the field. The bioheat solver uses the same
+cylindrical operator, so temperatures and doses are those of a 3D focus.
+
+![Spherical bowl vs O'Neil and the Rayleigh integral](docs/figures/bowl_validation.png)
 
 ### Heating and thermal dose
 
@@ -130,6 +155,11 @@ on the grids used there.
 | Focal width | −6 dB width of $\lvert\int e^{iky\sin\varphi}d\varphi\rvert$ | Within 5 % |
 | Focal position | Peak near the geometric focus | On axis. The peak sits 1.05 mm in front of the focus (expected focal shift) |
 | Steering | +3 mm lateral target | Peak within 2 cells of the target, gain drops slightly |
+| 3D point source (`test_axisymmetric.py`) | $\lvert p\rvert = k A\,\Delta r^2/(2r)$ (spherical spreading) | Within 3 % along, across and diagonal to the axis; exact $1/r$ decay |
+| Bowl focal gain | O'Neil maximum 22.68 (`bowl_water.yaml`, $kh$ = 22.45) | 22.63 (−0.2 %) |
+| Bowl on-axis curve | O'Neil (1949) | Mean error 3 to 4 % of the peak at 15 points per wavelength, halving at 30 (grid dispersion shifts the near-field fringes) |
+| Bowl focal plane | Rayleigh integral, direct quadrature | Main lobe within 3.5 %, −6 dB diameter within 4 % |
+| Axisymmetric heat | Heat conserved; 3D Gaussian spreading | Heat conserved to $10^{-9}$, variance within 2 % |
 | Pennes (`test_thermal.py`) | No losses: $\Delta T = Qt/\rho C$. Perfusion: $Q/(w_bc_b)\,(1-e^{-t/\tau})$. Diffusion: $\sigma^2 = \sigma_0^2 + 2\kappa t$ | Matches to $10^{-6}$, $10^{-3}$ and 3 %. Heat is conserved to 1 % |
 | CEM43 | 1 min at 43/44/46/42 °C gives 1/2/8/0.25 min | Exact |
 | Kernels (`test_kernels.py`) | Naive = NumPy = Numba | Identical up to round-off on a random heterogeneous medium |
@@ -138,14 +168,25 @@ on the grids used there.
 
 ## Example results
 
-All three configs in [`configs/`](configs) run at 1 MHz on a 500 × 440 grid
-(Δx = 0.1 mm, 15 points per wavelength), with a 70° arc, R = 30 mm and 32 elements.
+The three planar configs in [`configs/`](configs) run at 1 MHz on a 500 × 440 grid
+(Δx = 0.1 mm, 15 points per wavelength), with a 70° arc, R = 30 mm and 32 elements. The two
+`bowl_*` configs are axisymmetric 3D runs (600 × 260 grid) of a 1 MHz bowl with R = 40 mm and
+a 40 mm aperture (F-number 1, 16 rings).
 
 | Config | Peak \|p\| | Peak position vs focus | −6 dB width (axial × lateral) | T<sub>max</sub> | Max CEM43 | Runtime (Numba) |
 |---|---|---|---|---|---|---|
 | `water.yaml` (A = 0.1 MPa) | 0.54 MPa (gain 5.44, theory 5.46) | −0.8 mm axial | 9.7 × 1.5 mm | – | – | 5.9 s |
 | `tissue_layer.yaml` (A = 0.6 MPa) | 2.94 MPa | −1.4 mm axial | 9.4 × 1.5 mm | 59.4 °C | 950 min | 5.1 s |
 | `bone_inclusion.yaml` (A = 0.6 MPa) | 2.36 MPa | −3.9 mm axial, +0.5 mm lateral | 9.5 × 1.7 mm | 61.1 °C (at the bone) | 2780 min | 9.6 s |
+| `bowl_water.yaml` (A = 0.1 MPa, 4.5 W) | 2.26 MPa (gain 22.6, O'Neil 22.7) | −1.7 mm axial | 12.7 × 2.0 mm | – | – | 2.6 s |
+| `bowl_tissue.yaml` (A = 0.15 MPa, 10 W) | 3.19 MPa | −2.2 mm axial | 12.2 × 2.0 mm | 61.2 °C | 3680 min | 2.2 s |
+
+The bowl runs were timed on a 4-core cloud machine; the others on the machine described
+under [Performance](#performance). With 10 W of acoustic power the 3D bowl reaches the
+same peak temperature as the 2D arc does with 0.6 MPa, and its 240 CEM43 lesion is a
+small cigar of about 1 × 5 mm around the focus:
+
+![Bowl in tissue: thermal](docs/figures/bowl_tissue_thermal.png)
 
 **Electronic steering.** The same array in water is steered to (0, −5), (0, 0) and
 (−4, +5) mm. Dot shade shows the firing delay.
@@ -200,6 +241,7 @@ pip install -e ".[dev,notebooks]"  # tests, linters, notebook tooling
 ```bash
 hifu-sim run configs/tissue_layer.yaml -o results/tissue
 hifu-sim run configs/water.yaml --backend numpy --no-plots
+hifu-sim run configs/bowl_tissue.yaml     # 3D bowl (axisymmetric), with heating
 hifu-sim info                      # backends and material library
 python -m hifu_sim run ...         # same thing without the console script
 ```
@@ -252,6 +294,19 @@ heat = hs.BioheatSolver(grid, medium).simulate(q, heating_time=4.0, cooling_time
 print(heat.temperature_max.max(), heat.cem43.max())
 ```
 
+For a 3D bowl, use an axisymmetric grid whose `y` axis is the radius and a
+`BowlTransducer` focused on the axis:
+
+```python
+grid = hs.Grid.from_size(0.06, 0.026, 1e-4, axisymmetric=True)   # length, max radius
+bowl = hs.BowlTransducer(f0, radius=0.04, aperture_deg=60, focus=(0.045, 0.0),
+                         amplitude=1e5, n_elements=16)
+sim = hs.Simulation(grid, hs.Medium.homogeneous(grid, "water", f0), f0, pml=hs.PML(20))
+sim.add_source(bowl.to_source(grid, c0=1500.0))
+field = sim.run_cw()
+print(field.amplitude.max() / bowl.amplitude, bowl.focal_gain_estimate(1500.0))  # ~ k h
+```
+
 Lower-level pieces are public too: `Simulation.step()`, `record()` (pressure traces at
 chosen points), `set_initial_pressure()` (initial-value problems), `energy()`,
 `point_source()` and `plane_source()` with `cw_waveform()` or `gaussian_pulse()`.
@@ -271,7 +326,8 @@ outputs. `python scripts/make_figures.py` regenerates every figure in this READM
 ```
 src/hifu_sim/   grid, medium, pml, source, kernels, solver, thermal, analysis, config, cli, plotting
 tests/          validation tests (pytest)
-configs/        water.yaml, tissue_layer.yaml, bone_inclusion.yaml
+configs/        water.yaml, tissue_layer.yaml, bone_inclusion.yaml (planar 2D),
+                bowl_water.yaml, bowl_tissue.yaml (axisymmetric 3D)
 examples/       executed Jupyter notebooks
 benchmarks/     naive vs NumPy vs Numba kernel benchmark
 scripts/        make_figures.py (README figures + docs/figures/metrics.json)
@@ -282,9 +338,11 @@ docs/figures/   figures used in this README
 
 This is a teaching and research-prototype code, **not** a treatment-planning tool.
 
-* **2D only.** The arc focuses in a plane, so it behaves like a cylindrical (line-focus)
-  transducer. Focal gains, intensities and temperatures are much lower than for a 3D
-  spherical bowl of the same aperture and should not be compared with clinical numbers.
+* **2D or axisymmetric.** The planar arc focuses in a plane, so it behaves like a
+  cylindrical (line-focus) transducer with much lower gain than a bowl. The axisymmetric
+  mode gives true 3D bowl fields, but only for media and arrays that are rotationally
+  symmetric about the axis: an off-axis bone inclusion becomes a ring, and annular
+  arrays steer only along the axis. There is no full 3D solver.
 * **Linear acoustics.** There is no nonlinear propagation and no harmonic generation or
   shock formation. At the MPa focal pressures of the tissue examples, real HIFU fields are
   noticeably nonlinear, and nonlinear heating would be higher.
