@@ -119,3 +119,28 @@ def test_cli_nonlinear_run_reports_harmonics(tmp_path, capsys):
     metrics = json.loads((out / "tinynl_metrics.json").read_text())["metrics"]
     assert metrics["peak_asymmetry"] > 1.0
     assert 0 < metrics["harmonic2_at_peak_rel"] < 0.5
+
+
+def test_duty_cycle_scales_temperature_rise(tmp_path):
+    """Pennes is linear in Q, so time-averaged pulsing at duty D gives D times the rise."""
+    from hifu_sim.config import run
+
+    rises = {}
+    for duty in (1.0, 0.4):
+        d = json.loads(json.dumps(TINY))
+        d["thermal"]["duty_cycle"] = duty
+        out = run(RunConfig.from_dict(d), tmp_path / str(duty), plots=False)
+        assert out.thermal is not None
+        assert out.thermal.duty_cycle == duty
+        rises[duty] = out.thermal.temperature_end_of_heating - 37.0
+    np.testing.assert_allclose(rises[0.4], 0.4 * rises[1.0], rtol=1e-9, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "match"), [("duty_cycle", 1.2, "duty_cycle"), ("pulse_period", -1.0, "pulse")]
+)
+def test_config_rejects_bad_pulsing(key, value, match):
+    d = json.loads(json.dumps(TINY))
+    d["thermal"][key] = value
+    with pytest.raises(ValueError, match=match):
+        RunConfig.from_dict(d)

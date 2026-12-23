@@ -25,7 +25,7 @@ power into a temperature rise and a CEM43 thermal dose.
 * **Performance:** fully vectorised NumPy kernel with no temporaries in the hot loop, plus an
   optional multithreaded Numba kernel. If Numba is not installed, the code falls back to
   NumPy with a warning.
-* **Validation:** 155 pytest tests compare the solver with closed-form results: phase speed,
+* **Validation:** 168 pytest tests compare the solver with closed-form results: phase speed,
   absorption, reflection, cylindrical and spherical spreading, focal gain, focal width,
   O'Neil's bowl solution, the Rayleigh integral, the Fubini solution for harmonics, PML energy decay, the CFL bound, Pennes
   and CEM43. The suite runs in 40 to 60 s.
@@ -184,6 +184,13 @@ $$
 
 A dose of 240 min is the threshold commonly used for thermal necrosis in soft tissue.
 
+Clinical sonications are often pulsed to let tissue near the focus cool between bursts.
+`thermal.duty_cycle` and `thermal.pulse_period` switch the heat source on for
+`duty_cycle × pulse_period` at the start of every period; each time step gets the source
+scaled by the fraction of the step it was on, so the delivered energy is exact whether or
+not the pulses line up with the steps. Leaving `pulse_period` unset with `duty_cycle < 1`
+gives the time-averaged limit of fast pulsing.
+
 ## Numerical method
 
 | Item | Choice |
@@ -196,7 +203,7 @@ A dose of 240 min is the threshold commonly used for thermal necrosis in soft ti
 | Damping terms | Crank–Nicolson on the decay terms, $a = (1-\sigma\Delta t/2)/(1+\sigma\Delta t/2)$. This is unconditionally stable for any $\sigma$ or $\eta$. |
 | Source | Arc or bowl rasterised at $\Delta x/8$, with cell weights equal to the arc length inside the cell and a sub-cell delay that moves each cell's emission back onto the true curve (without it, half-cell position errors cost about $(k\Delta x)^2/24$ of focal gain). Includes the discrete source-response correction $K'(k)$: $\cos(k\Delta x/2)$ at second order, $\tfrac98\cos(k\Delta x/2) - \tfrac18\cos(3k\Delta x/2)$ at fourth. |
 | Steady state | Raised-cosine ramp, then a run of about 1.2 domain-diagonal transit times, then a lock-in over 4 whole periods |
-| Thermal | Explicit finite-volume scheme with harmonic-mean face conductivities and Dirichlet $T = T_0$ on the outer boundary. $\Delta t$ comes from the diffusion and perfusion stability limit. |
+| Thermal | Explicit finite-volume scheme with harmonic-mean face conductivities and Dirichlet $T = T_0$ on the outer boundary. $\Delta t$ comes from the diffusion and perfusion stability limit and is shrunk slightly so heating and cooling end exactly on time. With Numba, one fused kernel does the step, the running maximum and the dose (6.5× faster than NumPy on a 1200 × 440 grid). |
 
 Plane-wave phase-speed error at 1 MHz in water against points per wavelength (PPW):
 
@@ -239,6 +246,8 @@ on the grids used there.
 | Nonlinear linear limit | 1 kPa: same as the linear solver | Agrees to $10^{-4}$, no harmonics |
 | Axisymmetric heat | Heat conserved; 3D Gaussian spreading | Heat conserved to $10^{-9}$, variance within 2 % |
 | Pennes (`test_thermal.py`) | No losses: $\Delta T = Qt/\rho C$. Perfusion: $Q/(w_bc_b)\,(1-e^{-t/\tau})$. Diffusion: $\sigma^2 = \sigma_0^2 + 2\kappa t$ | Matches to $10^{-6}$, $10^{-3}$ and 3 %. Heat is conserved to 1 % |
+| Pennes, axisymmetric | 3D Gaussian hot spot: $\langle x^2 + r^2\rangle = 3(\sigma_0^2 + 2\kappa t)$, peak $\propto (\sigma_0/\sigma)^3$ | Both within 1 %; heat conserved to $10^{-3}$ |
+| Pulsed heating | Rise equals $Q\,t_\mathrm{on}/\rho C$ for pulses that do not line up with the steps; duty $D$ scales the rise by exactly $D$ | Exact to $10^{-9}$ |
 | CEM43 | 1 min at 43/44/46/42 °C gives 1/2/8/0.25 min | Exact |
 | Kernels (`test_kernels.py`) | Naive = NumPy = Numba | Identical up to round-off on a random heterogeneous medium, both stencils, planar and axisymmetric, linear and nonlinear |
 
@@ -254,11 +263,11 @@ a 40 mm aperture (F-number 1, 16 rings).
 | Config | Peak \|p\| | Peak position vs focus | −6 dB width (axial × lateral) | T<sub>max</sub> | Max CEM43 | Runtime (Numba) |
 |---|---|---|---|---|---|---|
 | `water.yaml` (A = 0.1 MPa) | 0.55 MPa (gain 5.46, theory 5.46) | −0.35 mm axial | 10.0 × 1.5 mm | – | – | 4.8 s |
-| `tissue_layer.yaml` (A = 0.6 MPa) | 2.95 MPa | −1.05 mm axial | 9.7 × 1.5 mm | 59.7 °C | 1170 min | 2.7 s |
-| `bone_inclusion.yaml` (A = 0.6 MPa) | 2.34 MPa | −3.55 mm axial, +0.45 mm lateral | 9.9 × 1.7 mm | 63.2 °C (at the bone) | 11600 min | 4.1 s |
+| `tissue_layer.yaml` (A = 0.6 MPa) | 2.95 MPa | −1.05 mm axial | 9.7 × 1.5 mm | 59.6 °C | 1130 min | 2.7 s |
+| `bone_inclusion.yaml` (A = 0.6 MPa) | 2.34 MPa | −3.55 mm axial, +0.45 mm lateral | 9.9 × 1.7 mm | 63.2 °C (at the bone) | 11200 min | 4.1 s |
 | `bowl_water.yaml` (A = 0.1 MPa, 4.5 W) | 2.26 MPa (gain 22.6, O'Neil 22.7) | −0.85 mm axial | 13.3 × 2.1 mm | – | – | 2.1 s |
 | `bowl_tissue.yaml` (A = 0.15 MPa, 10 W) | 3.18 MPa | −1.55 mm axial | 12.7 × 2.1 mm | 61.2 °C | 3780 min | 1.6 s |
-| `bowl_nonlinear.yaml` (A = 0.3 MPa, 40 W, Δx = 0.05 mm) | 6.72 MPa at f0; p+ 8.49, p− −5.80 MPa | −0.87 mm axial | 13.3 × 2.1 mm | – | – | 19 s |
+| `bowl_nonlinear.yaml` (A = 0.3 MPa, 40 W, Δx = 0.05 mm) | 6.72 MPa at f0; p+ 8.49, p− −5.80 MPa | −0.87 mm axial | 13.3 × 2.1 mm | – | – | 24 s |
 
 All runs use the default fourth-order stencil and were timed with Numba on a 4-core cloud
 machine (the timings vary by ±30 % between runs there). The 2D configs keep Δx = 0.1 mm;

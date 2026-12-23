@@ -18,6 +18,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import ArrayLike
 
+from . import kernels
 from .grid import FloatArray, Grid
 from .medium import Medium
 
@@ -62,8 +63,23 @@ class ThermalResult:
     temperature_end_of_heating: FloatArray
     temperature_final: FloatArray
     cem43: FloatArray  # accumulated thermal dose per cell [min]
-    dt: float
+    dt: float  # time step during heating [s] (cooling may use a slightly smaller one)
     heating_time: float
+    duty_cycle: float = 1.0
+    pulse_period: float | None = None
+
+
+def pulse_on_time(t: float, duty_cycle: float, pulse_period: float | None) -> float:
+    """Time the source has been on by time ``t`` for pulses starting at ``t = 0``.
+
+    The source is on during ``[n P, n P + D P)`` for ``P = pulse_period`` and
+    ``D = duty_cycle``; with ``pulse_period=None`` it is on all the time, scaled by
+    ``duty_cycle`` (the time-averaged limit of fast pulsing).
+    """
+    if pulse_period is None:
+        return duty_cycle * t
+    n, rem = divmod(t, pulse_period)
+    return n * duty_cycle * pulse_period + min(rem, duty_cycle * pulse_period)
 
 
 class BioheatSolver:
@@ -82,8 +98,11 @@ class BioheatSolver:
         medium: Medium,
         arterial_temperature: float = 37.0,
         blood_specific_heat: float = BLOOD_SPECIFIC_HEAT,
+        backend: str = "auto",
     ) -> None:
         self.grid = grid
+        # "auto"/"numba": fused Numba step when installed; "numpy"/"naive": NumPy
+        self.backend = kernels.resolve_backend(backend)
         self.medium = medium
         self.t_arterial = arterial_temperature
         self.rho_c = medium.density * medium.specific_heat
@@ -126,42 +145,95 @@ class BioheatSolver:
         dt: float | None = None,
         probe: tuple[int, int] | None = None,
         conduction: bool = True,
+        duty_cycle: float = 1.0,
+        pulse_period: float | None = None,
     ) -> ThermalResult:
         """Heat with ``heat_source`` [W/m^3] for ``heating_time`` s, then cool.
 
         ``probe`` is the cell whose temperature history is returned; by default the cell
         with the largest heat source. ``conduction=False`` drops the diffusion term
-        (useful for analytic checks).
+        (useful for analytic checks). ``initial_temperature`` is a scalar or a map; the
+        outer boundary is held at the scalar value, or at the arterial temperature for a
+        map.
+
+        ``duty_cycle`` and ``pulse_period`` describe pulsed sonication: the source is on
+        for ``duty_cycle * pulse_period`` at the start of every period. Each time step
+        applies the source scaled by the fraction of the step it was on, so the delivered
+        energy is exact even when the pulses are not a whole number of steps. The time
+        step is shrunk slightly so heating and cooling end exactly on time.
         """
         if heat_source.shape != self.grid.shape:
             raise ValueError("heat source has the wrong shape")
-        t0 = self.t_arterial if initial_temperature is None else initial_temperature
+        if not 0.0 <= duty_cycle <= 1.0:
+            raise ValueError("duty_cycle must be in [0, 1]")
+        if pulse_period is not None and pulse_period <= 0.0:
+            raise ValueError("pulse_period must be positive")
+        if initial_temperature is None:
+            temp = np.full(self.grid.shape, self.t_arterial, dtype=np.float64)
+            t_boundary = self.t_arterial
+        elif np.ndim(initial_temperature) == 0:
+            t_boundary = float(initial_temperature)  # type: ignore[arg-type]
+            temp = np.full(self.grid.shape, t_boundary, dtype=np.float64)
+        else:
+            temp = np.array(initial_temperature, dtype=np.float64)
+            if temp.shape != self.grid.shape:
+                raise ValueError("initial temperature map has the wrong shape")
+            t_boundary = self.t_arterial
         dt = self.stable_dt() if dt is None else dt
         if conduction and dt > self.stable_dt(safety=1.0):
             raise ValueError(f"thermal dt={dt:.3g} s exceeds the explicit stability limit")
         n_heat = int(np.ceil(heating_time / dt - 1e-9))
         n_cool = int(np.ceil(cooling_time / dt - 1e-9))
+        dt_heat = heating_time / n_heat if n_heat else dt
+        dt_cool = cooling_time / n_cool if n_cool else dt
         if probe is None:
             pi, pj = np.unravel_index(int(np.argmax(heat_source)), heat_source.shape)
             probe = (int(pi), int(pj))
 
-        temp = np.full(self.grid.shape, t0, dtype=np.float64)
         tmax = temp.copy()
         dose = np.zeros(self.grid.shape)
         zero = np.zeros_like(temp)
         times = np.empty(n_heat + n_cool + 1)
         trace = np.empty(n_heat + n_cool + 1)
-        times[0], trace[0] = 0.0, t0
+        times[0], trace[0] = 0.0, temp[probe]
         t_heat_end = temp.copy()
+        fused = kernels.bioheat_numba if self.backend == "numba" else None
+        buf = np.empty_like(temp)
+        inv_rho_c = 1.0 / self.rho_c
+        inv_r = (
+            np.ascontiguousarray(self._inv_r[0]) if self._inv_r is not None
+            else np.ones(self.grid.ny)
+        )
+        inv_dx2 = 1.0 / self.grid.dx**2
+        inv_dy2 = 1.0 / self.grid.spacing_y**2
+        t = 0.0
         for n in range(n_heat + n_cool):
-            q = heat_source if n < n_heat else zero
-            if conduction:
-                temp = temp + dt * self._rhs(temp, q, t0)
+            if n < n_heat:
+                step = dt_heat
+                t_next = (n + 1) * dt_heat
+                frac = (
+                    pulse_on_time(t_next, duty_cycle, pulse_period)
+                    - pulse_on_time(t, duty_cycle, pulse_period)
+                ) / step
+                q = heat_source if frac == 1.0 else heat_source * frac
             else:
-                temp = temp + dt * (q - self.perf * (temp - self.t_arterial)) / self.rho_c
-            np.maximum(tmax, temp, out=tmax)
-            dose += cem43_rate(temp) * (dt / 60.0)
-            times[n + 1] = (n + 1) * dt
+                step = dt_cool
+                t_next = heating_time + (n + 1 - n_heat) * dt_cool
+                q = zero
+            if conduction and fused is not None:
+                fused(temp, buf, q, self.kx, self.ky, inv_r, self.perf, inv_rho_c,
+                      self.t_arterial, t_boundary, inv_dx2, inv_dy2, step, tmax, dose,
+                      step / 60.0)
+                temp, buf = buf, temp
+            elif conduction:
+                temp = temp + step * self._rhs(temp, q, t_boundary)
+            else:
+                temp = temp + step * (q - self.perf * (temp - self.t_arterial)) / self.rho_c
+            if not (conduction and fused is not None):
+                np.maximum(tmax, temp, out=tmax)
+                dose += cem43_rate(temp) * (step / 60.0)
+            t = t_next
+            times[n + 1] = t
             trace[n + 1] = temp[probe]
             if n == n_heat - 1:
                 t_heat_end = temp.copy()
@@ -173,6 +245,8 @@ class BioheatSolver:
             temperature_end_of_heating=t_heat_end,
             temperature_final=temp,
             cem43=dose,
-            dt=dt,
-            heating_time=n_heat * dt,
+            dt=dt_heat,
+            heating_time=n_heat * dt_heat,
+            duty_cycle=duty_cycle,
+            pulse_period=pulse_period,
         )
