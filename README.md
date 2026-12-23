@@ -25,7 +25,7 @@ power into a temperature rise and a CEM43 thermal dose.
 * **Performance:** fully vectorised NumPy kernel with no temporaries in the hot loop, plus an
   optional multithreaded Numba kernel. If Numba is not installed, the code falls back to
   NumPy with a warning.
-* **Validation:** 129 pytest tests compare the solver with closed-form results: phase speed,
+* **Validation:** 140 pytest tests compare the solver with closed-form results: phase speed,
   absorption, reflection, cylindrical and spherical spreading, focal gain, focal width,
   O'Neil's bowl solution, the Rayleigh integral, the Fubini solution for harmonics, PML energy decay, the CFL bound, Pennes
   and CEM43. The suite runs in 40 to 60 s.
@@ -322,8 +322,20 @@ A run writes:
 * `<name>.npz`: every map (`pressure_amplitude`, `pressure_phase`, `peak_positive`,
   `peak_negative`, `intensity`, `heat_source`, `sound_speed`, `density`,
   `alpha_np_per_m`, `temperature_max`, `cem43`, …) plus the x and y axes;
-* `<name>_metrics.json`: the resolved configuration and focal metrics;
+* `<name>_metrics.json`: the resolved configuration and focal metrics (peak, position,
+  −6 dB widths, p+/|p−|, harmonics, and the lesion's length, width and area or volume);
 * `<name>_acoustic.png`, `<name>_profiles.png` and `<name>_thermal.png`.
+
+Runs check themselves and warn instead of silently returning poor numbers:
+
+* **Resolution:** fewer than 6 grid points per wavelength (12 with `order: 2`) in the
+  slowest material, or a strong harmonic below 8 (15) points per wavelength.
+* **Steady state:** the fundamental is extracted separately from the first and second half
+  of the recorded periods; if they differ by more than 2 % of the peak, the run was too
+  short (set `simulation.t_end`). The drift is printed and kept in
+  `CWResult.extra["steady_state_change"]` (about 10⁻⁵ for the example configs).
+* **Geometry:** a focus or steering target outside the grid or inside the PML, and a
+  steered arc whose element pitch exceeds half a wavelength (grating lobes).
 
 Configs are short YAML files, for example:
 

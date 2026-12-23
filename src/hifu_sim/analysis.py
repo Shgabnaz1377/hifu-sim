@@ -8,8 +8,10 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from .grid import FloatArray
+from .thermal import CEM43_THRESHOLD
 
 if TYPE_CHECKING:
+    from .grid import Grid
     from .solver import CWResult
     from .source import ArcTransducer
 
@@ -173,3 +175,37 @@ def _lateral_width(result: CWResult, i: int) -> float:
     if result.grid.axisymmetric:
         profile = np.concatenate([profile[::-1], profile])
     return width_at_level(profile, result.grid.spacing_y)
+
+
+def lesion_metrics(
+    grid: Grid,
+    dose: FloatArray,
+    threshold: float = CEM43_THRESHOLD,
+    region: tuple[slice, slice] | None = None,
+) -> dict[str, float]:
+    """Size of the thermal lesion, the cells with ``dose >= threshold`` (CEM43 minutes).
+
+    Returns the axial length and lateral width of the lesion's bounding box [m] (on an
+    axisymmetric grid the width is the full diameter) and its size: ``lesion_area_m2``
+    for planar grids (per unit length in z) or ``lesion_volume_m3`` for axisymmetric
+    ones. All values are zero when no cell reaches the threshold. ``region`` limits the
+    search, e.g. to the non-PML interior.
+    """
+    mask = np.asarray(dose) >= threshold
+    if region is not None:
+        limited = np.zeros_like(mask)
+        limited[region] = mask[region]
+        mask = limited
+    size_key = "lesion_volume_m3" if grid.axisymmetric else "lesion_area_m2"
+    if not np.any(mask):
+        return {"lesion_length_m": 0.0, "lesion_width_m": 0.0, size_key: 0.0}
+    ii, jj = np.nonzero(mask)
+    length = float((ii.max() - ii.min() + 1) * grid.dx)
+    if grid.axisymmetric:
+        width = float(2 * (jj.max() + 1) * grid.spacing_y) if jj.min() == 0 else float(
+            2 * (jj.max() - jj.min() + 1) * grid.spacing_y
+        )
+    else:
+        width = float((jj.max() - jj.min() + 1) * grid.spacing_y)
+    size = float(np.sum(grid.cell_volumes()[mask]))
+    return {"lesion_length_m": length, "lesion_width_m": width, size_key: size}
