@@ -340,6 +340,79 @@ class RunOutput:
     files: list[Path]
 
 
+def run_acoustics(
+    config: RunConfig,
+    setup: Setup,
+    progress: Callable[[int, int], None] | None = None,
+) -> tuple[CWResult, dict[str, float], list[FloatArray]]:
+    """CW acoustics of a built set-up: one run, or one per ``source.scan`` point.
+
+    Returns the (first) acoustic result, its focal metrics and the heat source of every
+    sonication.
+    """
+
+    def run_acoustic() -> CWResult:
+        return setup.simulation.run_cw(
+            t_end=config.simulation.t_end,
+            record_periods=config.simulation.record_cycles,
+            harmonics=config.simulation.harmonics,
+            ramp_cycles=config.source.ramp_cycles,
+            progress=progress,
+        )
+
+    sim = setup.simulation
+    if not setup.scan:
+        acoustic = run_acoustic()
+        return acoustic, focal_metrics(acoustic, setup.transducer), [sim.heat_source(acoustic)]
+    # one CW run per focus position; the first one is the reported acoustic field
+    sources: list[FloatArray] = []
+    peaks: dict[str, float] = {}
+    for k, steer in enumerate(setup.scan):
+        tr_k = dataclasses.replace(setup.transducer, steer=steer)
+        sim.clear_sources()
+        sim.add_source(tr_k.to_source(setup.grid, setup.c0))
+        res_k = run_acoustic()
+        if k == 0:
+            acoustic, metrics = res_k, focal_metrics(res_k, tr_k)
+        sources.append(sim.heat_source(res_k))
+        peaks[f"scan{k}_peak_amplitude_Pa"] = float(np.max(res_k.amplitude[res_k.interior]))
+    metrics.update(peaks)
+    metrics["scan_points"] = float(len(setup.scan))
+    return acoustic, metrics, sources
+
+
+def run_thermal(
+    config: RunConfig,
+    setup: Setup,
+    acoustic: CWResult,
+    heat_sources: list[FloatArray],
+    scale: float = 1.0,
+) -> ThermalResult:
+    """Bioheat step for the heat sources of :func:`run_acoustics`.
+
+    The sources are limited to the region inside the PML and multiplied by ``scale``
+    (for linear acoustics, ``scale = s`` is the heat of a run with amplitude
+    ``sqrt(s)`` times larger).
+    """
+    bio = BioheatSolver(
+        setup.grid, setup.medium, config.thermal.initial_temperature,
+        backend=setup.simulation.backend,
+    )
+    sonications = []
+    for q_k in heat_sources:
+        qi = np.zeros_like(q_k)
+        qi[acoustic.interior] = scale * q_k[acoustic.interior]
+        sonications.append((qi, config.thermal.heating_time))
+    return bio.simulate_sequence(
+        sonications,
+        cooling_time=config.thermal.cooling_time,
+        initial_temperature=config.thermal.initial_temperature,
+        duty_cycle=config.thermal.duty_cycle,
+        pulse_period=config.thermal.pulse_period,
+        perfusion_shutdown=config.thermal.perfusion_shutdown,
+    )
+
+
 def run(
     config: RunConfig,
     out_dir: str | Path,
@@ -352,63 +425,16 @@ def run(
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     setup = build(config, backend)
-
-    def run_acoustic() -> CWResult:
-        return setup.simulation.run_cw(
-            t_end=config.simulation.t_end,
-            record_periods=config.simulation.record_cycles,
-            harmonics=config.simulation.harmonics,
-            ramp_cycles=config.source.ramp_cycles,
-            progress=progress,
-        )
-
-    scan_sources: list[FloatArray] = []
-    if not setup.scan:
-        acoustic = run_acoustic()
-        metrics = focal_metrics(acoustic, setup.transducer)
-    else:
-        # one CW run per focus position; the first one is the reported acoustic field
-        sim = setup.simulation
-        for k, steer in enumerate(setup.scan):
-            tr_k = dataclasses.replace(setup.transducer, steer=steer)
-            sim.clear_sources()
-            sim.add_source(tr_k.to_source(setup.grid, setup.c0))
-            res_k = run_acoustic()
-            if k == 0:
-                acoustic = res_k
-                metrics = focal_metrics(acoustic, tr_k)
-            scan_sources.append(sim.heat_source(res_k))
-            peak = float(np.max(res_k.amplitude[res_k.interior]))
-            metrics[f"scan{k}_peak_amplitude_Pa"] = peak
-        metrics["scan_points"] = float(len(setup.scan))
+    acoustic, metrics, heat_sources = run_acoustics(config, setup, progress)
+    scan_sources = heat_sources if setup.scan else []
     metrics["source_amplitude_Pa"] = setup.transducer.amplitude
     metrics["source_power_W"] = setup.transducer.acoustic_power(setup.c0, setup.rho0)
 
     do_thermal = config.thermal.enabled if thermal is None else thermal
     thermal_result: ThermalResult | None = None
-    q = setup.simulation.heat_source(acoustic)
+    q = heat_sources[0]
     if do_thermal:
-        q_interior = np.zeros_like(q)
-        q_interior[acoustic.interior] = q[acoustic.interior]
-        bio = BioheatSolver(
-            setup.grid, setup.medium, config.thermal.initial_temperature,
-            backend=setup.simulation.backend,
-        )
-        sonications = [(q_interior, config.thermal.heating_time)]
-        if scan_sources:
-            sonications = []
-            for q_k in scan_sources:
-                qi = np.zeros_like(q_k)
-                qi[acoustic.interior] = q_k[acoustic.interior]
-                sonications.append((qi, config.thermal.heating_time))
-        thermal_result = bio.simulate_sequence(
-            sonications,
-            cooling_time=config.thermal.cooling_time,
-            initial_temperature=config.thermal.initial_temperature,
-            duty_cycle=config.thermal.duty_cycle,
-            pulse_period=config.thermal.pulse_period,
-            perfusion_shutdown=config.thermal.perfusion_shutdown,
-        )
+        thermal_result = run_thermal(config, setup, acoustic, heat_sources)
         metrics["temperature_max_C"] = float(np.max(thermal_result.temperature_max))
         metrics["cem43_max_min"] = float(np.max(thermal_result.cem43))
         metrics.update(lesion_metrics(setup.grid, thermal_result.cem43, region=acoustic.interior))
