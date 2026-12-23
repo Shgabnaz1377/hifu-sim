@@ -35,11 +35,43 @@ from dataclasses import dataclass, field
 import numpy as np
 from numpy.typing import NDArray
 
+from . import kernels
 from .grid import FloatArray, Grid, cfl_limit, cfl_time_step
 from .kernels import Coefficients, Fields, Workspace, get_step_function, resolve_backend
 from .medium import Medium
 from .pml import PML
 from .source import PressureSource
+
+ABSORPTION_MODELS = ("constant", "power_law")
+
+
+def split_absorption(
+    alpha: FloatArray, alpha_power: FloatArray | None, model: str, fit_harmonic: float = 3.0
+) -> tuple[FloatArray, FloatArray]:
+    """Split ``alpha(f0)`` into constant and ``f^2`` parts, ``(a0, a2)``.
+
+    ``"constant"`` returns ``(alpha, 0)``. ``"power_law"`` matches
+    ``alpha(f0) h^y`` at ``h = fit_harmonic`` with ``a0 + a2 h^2``:
+    ``a2 = alpha (h^y - 1) / (h^2 - 1)``, ``a0 = alpha - a2`` (``y`` clipped to [0, 2]
+    so that both stay non-negative).
+    """
+    if model == "constant" or alpha_power is None:
+        return alpha.copy(), np.zeros_like(alpha)
+    y = np.clip(alpha_power, 0.0, 2.0)
+    h = float(fit_harmonic)
+    a2 = alpha * (h**y - 1.0) / (h**2 - 1.0)
+    return alpha - a2, a2
+
+
+@dataclass
+class _Viscous:
+    zeta: FloatArray
+    cx: FloatArray
+    cy: FloatArray
+    inv_dx: float
+    inv_dy: FloatArray
+    q: FloatArray
+    tmp: FloatArray
 
 
 @dataclass
@@ -107,6 +139,15 @@ class Simulation:
         Spatial order of the staggered differences, 4 (default) or 2. Fourth order
         reaches the phase accuracy of second order at 15 points per wavelength with
         only about 6, for about 1.2x (Numba) to 2x (NumPy) the work per cell.
+    absorption:
+        ``"constant"`` (default): one damping term ``eta = 2 alpha c`` with ``alpha``
+        evaluated at ``frequency``, so every frequency is attenuated by the same Np/m.
+        ``"power_law"``: the attenuation is split into that constant term plus a bulk
+        viscosity, ``alpha(f) = a0 + a2 (f / f0)^2``, fitted to each cell's power law
+        ``alpha(f0) (f / f0)^y`` exactly at ``f0`` and at ``absorption_fit_harmonic * f0``
+        (``0 <= y <= 2``). It matters for nonlinear runs, where tissue absorbs the
+        harmonics more strongly than the fundamental. ``y = 2`` (water) is reproduced at
+        every frequency.
     nonlinear:
         Include quadratic nonlinearity with ``beta = medium.beta`` (``1 + B/2A``). Valid
         only up to shock formation: the second-order scheme has no shock capturing.
@@ -123,6 +164,8 @@ class Simulation:
         backend: str = "auto",
         nonlinear: bool = False,
         order: int = 4,
+        absorption: str = "constant",
+        absorption_fit_harmonic: float = 3.0,
     ) -> None:
         if medium.sound_speed.shape != grid.shape:
             raise ValueError(
@@ -135,6 +178,14 @@ class Simulation:
         if order not in (2, 4):
             raise ValueError(f"spatial order must be 2 or 4, got {order}")
         self.order = int(order)
+        if absorption not in ABSORPTION_MODELS:
+            raise ValueError(f"absorption must be one of {ABSORPTION_MODELS}, got {absorption!r}")
+        if absorption_fit_harmonic <= 1.0:
+            raise ValueError("absorption_fit_harmonic must be > 1")
+        self.absorption = absorption
+        self.alpha_const, self.alpha_visc = split_absorption(
+            medium.alpha, medium.alpha_power, absorption, absorption_fit_harmonic
+        )
         self.pml = pml if pml is not None else PML()
         ny_layers = 1 if grid.axisymmetric else 2
         if 2 * self.pml.nx_cells >= grid.nx or (
@@ -158,6 +209,7 @@ class Simulation:
         self.backend = resolve_backend(backend)
         self._step_fn = get_step_function(self.backend)
         self.coefficients = self._build_coefficients()
+        self._viscous = self._build_viscous()
         self.fields = Fields.zeros(grid.nx, grid.ny)
         self._work = Workspace(grid.nx, grid.ny)
         self.sources: list[PressureSource] = []
@@ -181,7 +233,7 @@ class Simulation:
         rho_fx = 0.5 * (rho[1:, :] + rho[:-1, :])
         rho_fy = 0.5 * (rho[:, 1:] + rho[:, :-1])
         bulk = rho * m.sound_speed**2
-        eta = 2.0 * m.alpha * m.sound_speed
+        eta = 2.0 * self.alpha_const * m.sound_speed
 
         def decay(sigma: FloatArray) -> tuple[FloatArray, FloatArray]:
             h = 0.5 * sigma * dt
@@ -209,6 +261,85 @@ class Simulation:
             apx=c64(apx), cpx=c64(cpx), apy=c64(apy), cpy=c64(cpy), nl=nl,
             order=self.order, y_low_sign=1.0 if g.axisymmetric else -1.0,
         )
+
+    def _build_viscous(self) -> _Viscous | None:
+        """Bulk-viscosity term ``rho du/dt += grad(zeta div u)`` for power-law absorption.
+
+        A viscosity ``zeta`` attenuates plane waves by ``omega^2 zeta / (2 rho c^3)``, so
+        ``zeta = 2 rho c^3 a2 / omega0^2`` gives ``a2 (f / f0)^2``. It is applied after
+        each leapfrog step with a second-order stencil (operator splitting, explicit).
+        """
+        if not np.any(self.alpha_visc > 0):
+            return None
+        g, m, dt = self.grid, self.medium, self.dt
+        omega0 = 2.0 * math.pi * self.frequency
+        zeta = 2.0 * m.density * m.sound_speed**3 * self.alpha_visc / omega0**2
+        nu = float(np.max(zeta / m.density))
+        if dt * nu * 2.0 * (1.0 / g.dx**2 + 1.0 / g.spacing_y**2) > 1.0:
+            raise ValueError(
+                "the time step is too long for the explicit viscous absorption term; "
+                "lower cfl or use absorption='constant'"
+            )
+        rho = m.density
+        rho_fx = 0.5 * (rho[1:, :] + rho[:-1, :])
+        rho_fy = 0.5 * (rho[:, 1:] + rho[:, :-1])
+        cx = dt / (rho_fx * g.dx)
+        cy = dt / (rho_fy * g.spacing_y)
+        inv_dy = np.full((1, g.ny), 1.0 / g.spacing_y)
+        if g.axisymmetric:
+            cy = cy * g.y_faces[None, 1:-1]
+            inv_dy = inv_dy / g.y[None, :]
+        return _Viscous(
+            zeta=np.ascontiguousarray(zeta), cx=cx, cy=cy, inv_dx=1.0 / g.dx, inv_dy=inv_dy,
+            q=np.empty(g.shape), tmp=np.empty(g.shape),
+        )
+
+    def _apply_viscosity(self, v: _Viscous) -> None:
+        f = self.fields
+        if self.backend == "numba" and kernels.viscous_numba is not None:
+            kernels.viscous_numba(f.ux, f.uy, v.zeta, v.cx, v.cy, v.inv_dx, v.inv_dy, v.q)
+            return
+        if self.backend == "naive":
+            kernels._viscous_loops(f.ux, f.uy, v.zeta, v.cx, v.cy, v.inv_dx, v.inv_dy, v.q)
+            return
+        q, tmp = v.q, v.tmp
+        np.subtract(f.ux[1:], f.ux[:-1], out=q)
+        q *= v.inv_dx
+        np.subtract(f.uy[:, 1:], f.uy[:, :-1], out=tmp)
+        tmp *= v.inv_dy
+        q += tmp
+        q *= v.zeta
+        if q.shape[0] > 1:
+            f.ux[1:-1] += v.cx * (q[1:] - q[:-1])
+        if q.shape[1] > 1:
+            f.uy[:, 1:-1] += v.cy * (q[:, 1:] - q[:, :-1])
+
+    def heat_source(self, result: CWResult) -> FloatArray:
+        """Absorbed power density ``Q`` [W/m^3] of a CW result, harmonics included.
+
+        ``Q = sum_n 2 alpha(n f0) I_n`` with ``I_n = |p_n|^2 / (2 rho c)`` and the
+        attenuation the solver itself applied at ``n f0`` (see :meth:`alpha_at`), so the
+        heat equals the acoustic power the run dissipated. Power in harmonics above the
+        extracted ones (the rest of ``result.intensity``) is charged at the next
+        harmonic. For a linear run this is ``2 alpha(f0) I``.
+        """
+        rho_c = self.medium.density * self.medium.sound_speed
+        amps = result.harmonics if result.harmonics is not None else result.amplitude[None]
+        q = np.zeros(self.grid.shape)
+        resolved = np.zeros(self.grid.shape)
+        for n in range(amps.shape[0]):
+            i_n = amps[n] ** 2 / (2.0 * rho_c)
+            q += 2.0 * self.alpha_at((n + 1) * self.frequency) * i_n
+            resolved += i_n
+        rest = np.maximum(result.intensity - resolved, 0.0)
+        q += 2.0 * self.alpha_at((amps.shape[0] + 1) * self.frequency) * rest
+        return q
+
+    def alpha_at(self, frequency: float) -> FloatArray:
+        """Attenuation [Np/m] per cell that the solver applies at ``frequency``."""
+        ratio = (frequency / self.frequency) ** 2
+        result: FloatArray = self.alpha_const + self.alpha_visc * ratio
+        return result
 
     def add_source(self, source: PressureSource) -> None:
         """Register an additive pressure source. Its cells must lie outside the PML."""
@@ -255,6 +386,8 @@ class Simulation:
 
     def step(self) -> None:
         self._step_fn(self.fields, self.coefficients, self._work)
+        if self._viscous is not None:
+            self._apply_viscosity(self._viscous)
         self.n += 1
         if self.sources:
             t_mid = (self.n - 0.5) * self.dt

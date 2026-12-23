@@ -441,6 +441,36 @@ def step_numba(f: Fields, k: Coefficients, w: Workspace) -> None:
     )
 
 
+def _viscous_loops(
+    ux: FloatArray,
+    uy: FloatArray,
+    zeta: FloatArray,
+    cx: FloatArray,
+    cy: FloatArray,
+    inv_dx: float,
+    inv_dy: FloatArray,
+    q: FloatArray,
+) -> None:
+    """Bulk-viscosity update ``u += c * grad(zeta * div u)`` (second-order stencil)."""
+    nx, ny = q.shape
+    for i in _prange(nx):
+        for j in range(ny):
+            q[i, j] = zeta[i, j] * (
+                (ux[i + 1, j] - ux[i, j]) * inv_dx + (uy[i, j + 1] - uy[i, j]) * inv_dy[0, j]
+            )
+    for i in _prange(nx - 1):
+        for j in range(ny):
+            ux[i + 1, j] += cx[i, j] * (q[i + 1, j] - q[i, j])
+    for i in _prange(nx):
+        for j in range(ny - 1):
+            uy[i, j + 1] += cy[i, j] * (q[i, j + 1] - q[i, j])
+
+
+viscous_numba: Callable[..., None] | None = None
+if NUMBA_AVAILABLE:
+    viscous_numba = njit(parallel=True, cache=False, fastmath=False)(_viscous_loops)
+
+
 BACKENDS = ("auto", "numpy", "numba", "naive")
 
 

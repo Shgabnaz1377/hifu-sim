@@ -25,7 +25,7 @@ power into a temperature rise and a CEM43 thermal dose.
 * **Performance:** fully vectorised NumPy kernel with no temporaries in the hot loop, plus an
   optional multithreaded Numba kernel. If Numba is not installed, the code falls back to
   NumPy with a warning.
-* **Validation:** 140 pytest tests compare the solver with closed-form results: phase speed,
+* **Validation:** 155 pytest tests compare the solver with closed-form results: phase speed,
   absorption, reflection, cylindrical and spherical spreading, focal gain, focal width,
   O'Neil's bowl solution, the Rayleigh integral, the Fubini solution for harmonics, PML energy decay, the CFL bound, Pennes
   and CEM43. The suite runs in 40 to 60 s.
@@ -137,6 +137,34 @@ wavelength (15 with the second-order stencil). Convergence of the focal harmonic
 | 2nd order, 0.05 mm (30) | 0.176 | 0.030 | 0.005 | 1.42 |
 
 ![Nonlinear bowl: focal waveform and harmonics](docs/figures/bowl_nonlinear.png)
+
+### Frequency-dependent absorption
+
+With a single damping term every frequency loses the same Np/m, but tissue absorbs the
+harmonics of a nonlinear wave more strongly ($\alpha \propto f^{y}$, $y \approx 1$ to 2), and
+that is where nonlinear heating comes from. `absorption="power_law"` (the default for
+nonlinear configs, `simulation.absorption`) splits each cell's attenuation into the
+constant term and a bulk viscosity, $\rho\,\partial_t\mathbf{u} = -\nabla p + \nabla(\zeta\,\nabla\cdot\mathbf{u})$,
+which adds $\omega^2\zeta/(2\rho c^3)$:
+
+$$
+\alpha(f) = a_0 + a_2\,(f/f_0)^2, \qquad a_2 = \alpha(f_0)\,\frac{h^{y}-1}{h^2-1},\quad a_0 = \alpha(f_0) - a_2,
+$$
+
+which is exact at $f_0$ and at $h f_0$ ($h$ = `absorption_fit_harmonic`, default 3), and
+exact at every frequency for $y = 2$ (water). For $y = 1$ the model is 12 % low at $2f_0$
+and 19 % high at $4f_0$, against 50 % and 75 % low for the constant term. Measured plane-wave
+attenuation matches the model within 1.5 % (`test_absorption.py`). Dispersion that goes
+with power-law absorption (Kramers–Kronig) is not modelled.
+
+The heat source then counts every harmonic at its own attenuation,
+$Q = \sum_n 2\,\alpha(n f_0)\,|p_n|^2/(2\rho c)$ (`Simulation.heat_source`), so the heat equals
+the acoustic power the run dissipated: for a distorting plane wave in tissue the heat
+deposited between two planes matches the drop in intensity within 2 %
+(`test_absorption.py`). With the `bowl_tissue.yaml` bowl driven at 0.25 MPa
+(Δx = 0.05 mm, 2 s of heating), nonlinear
+propagation raises the peak temperature from 76.8 to 77.7 °C and the lesion volume from
+15.1 to 15.6 mm³: modest, as expected well below shock formation.
 
 ### Heating and thermal dose
 
@@ -427,13 +455,12 @@ This is a teaching and research-prototype code, **not** a treatment-planning too
   symmetric about the axis: an off-axis bone inclusion becomes a ring, and annular
   arrays steer only along the axis. There is no full 3D solver.
 * **Nonlinearity without shocks.** Nonlinear propagation is optional and valid only before
-  shock formation, and it needs fine grids (see above). Absorption is the same at every
-  harmonic, whereas tissue absorbs harmonics more strongly, so nonlinear heating
-  enhancement is underestimated.
+  shock formation, and it needs harmonics resolved (see above).
 * **Fluid model.** Bone is treated as a fast, dense, lossy fluid. Shear waves and mode
   conversion are not modelled.
-* **Absorption.** A single frequency-independent damping term, evaluated at the drive
-  frequency, stands in for the power law. Dispersion from the power law is ignored.
+* **Absorption.** By default a single damping term evaluated at the drive frequency; the
+  optional two-term power-law fit is approximate between its fit points for $y \ne 2$, and
+  the dispersion that accompanies power-law absorption is ignored.
 * **Finite differences.** The fourth-order stencil is accurate to about 0.1 % at 6 to 8 points
   per wavelength, but time stepping stays second order, and material interfaces are still
   staircased to the grid (a curved bone surface is a staircase of cells).
