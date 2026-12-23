@@ -208,3 +208,53 @@ def test_config_round_trips_through_asdict():
             return json.loads(json.dumps(asdict(c)))
 
         assert norm(again) == norm(cfg), path.stem
+
+
+def _hot(**thermal):
+    d = json.loads(json.dumps(TINY))
+    d["source"]["amplitude"] = 3.0e6
+    d["thermal"].update(heating_time=2.0, **thermal)
+    return RunConfig.from_dict(d)
+
+
+def test_feedback_without_absorption_change_equals_plain_run(tmp_path):
+    from hifu_sim.config import run
+
+    plain = run(_hot(), tmp_path / "a", plots=False)
+    fb = run(_hot(feedback_interval=0.25), tmp_path / "b", plots=False)
+    assert fb.metrics["feedback_updates"] == 0
+    for name in ("temperature_max", "cem43", "temperature_final", "probe_temperature", "times"):
+        np.testing.assert_allclose(getattr(fb.thermal, name), getattr(plain.thermal, name),
+                                   rtol=1e-13, atol=1e-13)
+
+
+def test_coagulation_raises_absorption_and_heating(tmp_path):
+    from hifu_sim.config import run
+
+    plain = run(_hot(), tmp_path / "a", plots=False)
+    coag = run(_hot(feedback_interval=0.25, coagulation_absorption=2.0), tmp_path / "b",
+               plots=False)
+    assert coag.metrics["feedback_updates"] >= 1
+    # the coagulated region absorbs more: hotter, and it shadows the focus a little
+    assert coag.metrics["temperature_max_C"] > plain.metrics["temperature_max_C"] + 5.0
+    assert coag.metrics["final_peak_amplitude_Pa"] < plain.metrics["peak_amplitude_Pa"]
+    assert coag.metrics["lesion_area_m2"] >= plain.metrics["lesion_area_m2"]
+
+
+def test_feedback_config_errors():
+    with pytest.raises(ValueError, match=r"needs thermal\.feedback_interval"):
+        _hot(coagulation_absorption=2.0)
+    with pytest.raises(ValueError, match="positive"):
+        _hot(feedback_interval=0.0)
+    with pytest.raises(ValueError, match="does not support"):
+        _hot(feedback_interval=0.5, pulse_period=0.1, duty_cycle=0.5)
+
+
+def test_boiling_warning(tmp_path):
+    from hifu_sim.config import run
+
+    d = json.loads(json.dumps(TINY))
+    d["source"]["amplitude"] = 4.0e6
+    d["thermal"]["heating_time"] = 3.0
+    with pytest.warns(RuntimeWarning, match="boil"):
+        run(RunConfig.from_dict(d), tmp_path, plots=False)

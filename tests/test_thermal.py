@@ -281,3 +281,25 @@ def test_sequence_validation():
         solver.simulate_sequence([])
     with pytest.raises(ValueError, match="non-negative"):
         solver.simulate_sequence([(np.zeros(grid.shape), -1.0)])
+
+
+def test_continuing_a_run_reproduces_it_exactly():
+    """Splitting heating in two, passing temperature and dose on, changes nothing."""
+    grid = Grid(30, 24, 2e-4, axisymmetric=True)
+    medium = Medium.homogeneous(grid, "soft_tissue")
+    xx, yy = grid.mesh()
+    q = 3e8 * np.exp(-((xx - grid.x[15]) ** 2 + yy**2) / (2 * (4 * grid.dx) ** 2))
+    solver = BioheatSolver(grid, medium)
+    dt = solver.stable_dt()
+    kw = dict(dt=dt, perfusion_shutdown=240.0)
+    whole = solver.simulate_sequence([(q, 40 * dt)], **kw)
+    first = solver.simulate_sequence([(q, 25 * dt)], **kw)
+    second = solver.simulate_sequence(
+        [(q, 15 * dt)], initial_temperature=first.temperature_final,
+        initial_dose=first.cem43, probe=whole.probe_index, **kw,
+    )
+    assert whole.cem43.max() > 240.0
+    np.testing.assert_allclose(second.temperature_final, whole.temperature_final, rtol=1e-13)
+    np.testing.assert_allclose(second.cem43, whole.cem43, rtol=1e-13)
+    with pytest.raises(ValueError, match="dose map"):
+        solver.simulate_sequence([(q, dt)], initial_dose=np.zeros((2, 2)))

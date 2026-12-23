@@ -190,6 +190,7 @@ class BioheatSolver:
         duty_cycle: float = 1.0,
         pulse_period: float | None = None,
         perfusion_shutdown: float | None = None,
+        initial_dose: FloatArray | None = None,
     ) -> ThermalResult:
         """Apply a sequence of ``(heat_source, duration)`` sonications, then cool.
 
@@ -197,8 +198,10 @@ class BioheatSolver:
         example the heat sources of several steered CW runs) or a change of power during a
         treatment. A zero heat source gives a pause. Pulsing restarts with each
         sonication; ``heating_time`` in the result is the total duration of all of them.
-        The default probe is the cell with the largest total heat. Other arguments as in
-        :meth:`simulate`.
+        The default probe is the cell with the largest total heat. ``initial_dose``
+        continues from an earlier run's CEM43 map (with ``initial_temperature`` set to its
+        final temperature), so a treatment can be split into parts without changing the
+        result. Other arguments as in :meth:`simulate`.
         """
         if not sonications:
             raise ValueError("give at least one sonication")
@@ -245,7 +248,12 @@ class BioheatSolver:
             probe = (int(pi), int(pj))
 
         tmax = temp.copy()
-        dose = np.zeros(self.grid.shape)
+        if initial_dose is None:
+            dose = np.zeros(self.grid.shape)
+        else:
+            dose = np.array(initial_dose, dtype=np.float64)
+            if dose.shape != self.grid.shape:
+                raise ValueError("initial dose map has the wrong shape")
         times = np.empty(n_total + 1)
         trace = np.empty(n_total + 1)
         times[0], trace[0] = 0.0, temp[probe]
@@ -260,6 +268,8 @@ class BioheatSolver:
         inv_dx2 = 1.0 / self.grid.dx**2
         inv_dy2 = 1.0 / self.grid.spacing_y**2
         perf = self.perf.copy() if perfusion_shutdown is not None else self.perf
+        if perfusion_shutdown is not None:
+            perf[dose >= perfusion_shutdown] = 0.0
         t_start = 0.0
         n = 0
         for q_seg, n_seg, step, pulsed in segments:
