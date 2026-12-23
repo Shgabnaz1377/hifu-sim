@@ -26,7 +26,7 @@ power into a temperature rise and a CEM43 thermal dose.
 * **Performance:** fully vectorised NumPy kernel with no temporaries in the hot loop, plus an
   optional multithreaded Numba kernel. If Numba is not installed, the code falls back to
   NumPy with a warning.
-* **Validation:** 184 pytest tests compare the solver with closed-form results: phase speed,
+* **Validation:** 189 pytest tests compare the solver with closed-form results: phase speed,
   absorption, reflection, cylindrical and spherical spreading, focal gain, focal width,
   O'Neil's bowl solution, the Rayleigh integral, the Fubini solution for harmonics, energy
   balance, PML energy decay, the CFL bound, Pennes and CEM43. The suite runs in 40 to 60 s.
@@ -370,9 +370,19 @@ pip install -e ".[dev,notebooks]"  # tests, linters, notebook tooling
 hifu-sim run configs/tissue_layer.yaml -o results/tissue
 hifu-sim run configs/water.yaml --backend numpy --no-plots
 hifu-sim run configs/bowl_tissue.yaml     # 3D bowl (axisymmetric), with heating
+hifu-sim plan configs/tissue_layer.yaml --tmax 65         # amplitude for a 65 degC peak
+hifu-sim plan configs/bowl_tissue.yaml --lesion-size 20   # ... for a 20 mm^3 lesion
 hifu-sim info                      # backends and material library
 python -m hifu_sim run ...         # same thing without the console script
 ```
+
+`hifu-sim plan` (or `hifu_sim.planning.plan`) finds the surface pressure at which a
+config reaches a peak temperature or a 240 CEM43 lesion length, width or size. With linear
+acoustics the heat scales with the amplitude squared, so it runs the acoustics once and
+repeats only the bioheat step: once more for a temperature target, which is linear in the
+heat (exact), and about 12 times for a lesion target, by bisection to 0.1 %. For example,
+`bowl_tissue.yaml` needs 0.184 MPa (15.2 W) for a 20 mm³ lesion. A full re-run at the
+planned amplitude reproduces the target temperature to 10⁻⁶ K (`test_planning.py`).
 
 A run writes:
 
@@ -475,7 +485,8 @@ outputs. `python scripts/make_figures.py` regenerates every figure in this READM
 ## Project layout
 
 ```
-src/hifu_sim/   grid, medium, pml, source, kernels, solver, thermal, analysis, config, cli, plotting
+src/hifu_sim/   grid, medium, pml, source, kernels, solver, thermal, analysis, config,
+                planning, cli, plotting
 tests/          validation tests (pytest)
 configs/        water.yaml, tissue_layer.yaml, bone_inclusion.yaml, tissue_scan.yaml (planar 2D),
                 bowl_water.yaml, bowl_tissue.yaml, bowl_nonlinear.yaml (axisymmetric 3D)
