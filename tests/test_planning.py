@@ -59,6 +59,8 @@ def test_plan_rejects_bad_requests():
     d["simulation"]["nonlinear"] = True
     with pytest.raises(ValueError, match="linear acoustics"):
         plan(RunConfig.from_dict(d), "temperature_max_C", 50.0)
+    with pytest.raises(ValueError, match="coagulation"):
+        plan(_cfg(coagulation_absorption=2.0, feedback_interval=0.1), "temperature_max_C", 50.0)
     with pytest.raises(ValueError, match="unknown target"):
         plan(_cfg(), "peak_pressure", 1.0)
     with pytest.raises(ValueError, match="exceed"):
