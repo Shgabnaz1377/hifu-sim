@@ -30,7 +30,7 @@ power into a temperature rise and a CEM43 thermal dose.
   absorption, reflection, cylindrical and spherical spreading, focal gain, focal width,
   O'Neil's bowl solution, the Rayleigh integral, the Fubini solution for harmonics, energy
   balance, PML energy decay, the CFL bound, Pennes and CEM43. The suite runs in 40 to 60 s.
-* **Tooling:** typed `src/` package, YAML configs, a `hifu-sim` CLI, three executed example
+* **Tooling:** typed `src/` package, YAML configs, a `hifu-sim` CLI, four executed example
   notebooks, and CI running ruff, mypy and pytest on Python 3.11 to 3.13 and executing the notebooks.
 
 ---
@@ -491,7 +491,12 @@ chosen points), `set_initial_pressure()` (initial-value problems), `energy()`,
   spherical bowl on the axisymmetric grid, checked against O'Neil and the Rayleigh
   integral, its nonlinear focal waveform, and linear vs nonlinear heating in tissue.
 
-The first two run in under a minute on coarse grids, the third in about two. They are committed with their executed
+* [`examples/04_designing_a_sonication.ipynb`](examples/04_designing_a_sonication.ipynb):
+  planning the amplitude for a 6 mm lesion, pulsed versus continuous heating, scanning a
+  line, and coagulated tissue absorbing more.
+
+The first two run in under a minute on coarse grids, the third and fourth in one to two
+minutes. CI executes all four on every change. They are committed with their executed
 outputs. `python scripts/make_figures.py` regenerates every figure in this README.
 
 ## Project layout
