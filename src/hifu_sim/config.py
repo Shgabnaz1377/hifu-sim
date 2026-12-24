@@ -143,7 +143,7 @@ class RunConfig:
         m = _take(d, "medium", {"background", "regions"})
         medium = MediumConfig(
             background=str(m.get("background", "water")),
-            regions=[Region.from_dict(r) for r in (m.get("regions") or [])],
+            regions=[Region.from_dict(r) for r in _regions(m.get("regions"))],
         )
 
         s = _take(
@@ -157,7 +157,9 @@ class RunConfig:
             raise ValueError("give either source.amplitude or source.power, not both")
         source = SourceConfig(
             frequency=float(s.get("frequency", SourceConfig.frequency)),
-            amplitude=float(s.get("amplitude", SourceConfig.amplitude)),
+            amplitude=float(
+                SourceConfig.amplitude if s.get("amplitude") is None else s["amplitude"]
+            ),
             radius=float(s.get("radius", SourceConfig.radius)),
             aperture_deg=float(s.get("aperture_deg", SourceConfig.aperture_deg)),
             n_elements=int(s.get("n_elements", SourceConfig.n_elements)),
@@ -173,17 +175,22 @@ class RunConfig:
             {"cfl", "record_cycles", "backend", "t_end", "nonlinear", "harmonics", "order",
              "absorption"},
         )
+        nonlinear = _bool(sim.get("nonlinear", False), "simulation.nonlinear")
         solver = SolverConfig(
             cfl=float(sim.get("cfl", SolverConfig.cfl)),
             record_cycles=int(sim.get("record_cycles", SolverConfig.record_cycles)),
             backend=str(sim.get("backend", SolverConfig.backend)),
             t_end=None if sim.get("t_end") is None else float(sim["t_end"]),
-            nonlinear=bool(sim.get("nonlinear", False)),
-            harmonics=int(sim.get("harmonics", 3 if sim.get("nonlinear") else 1)),
+            nonlinear=nonlinear,
+            harmonics=int(sim.get("harmonics", 3 if nonlinear else 1)),
             order=int(sim.get("order", SolverConfig.order)),
             absorption=str(sim.get("absorption", SolverConfig.absorption)),
         )
 
+        if solver.record_cycles < 1:
+            raise ValueError("simulation.record_cycles must be at least 1")
+        if solver.harmonics < 1:
+            raise ValueError("simulation.harmonics must be at least 1")
         th = _take(
             d,
             "thermal",
@@ -192,7 +199,7 @@ class RunConfig:
              "feedback_interval", "thermal_lensing", "sound_speed_slopes"},
         )
         thermal = ThermalConfig(
-            enabled=bool(th.get("enabled", True)),
+            enabled=_bool(th.get("enabled", True), "thermal.enabled"),
             heating_time=float(th.get("heating_time", ThermalConfig.heating_time)),
             cooling_time=float(th.get("cooling_time", ThermalConfig.cooling_time)),
             initial_temperature=float(
@@ -207,11 +214,13 @@ class RunConfig:
             feedback_interval=(
                 None if th.get("feedback_interval") is None else float(th["feedback_interval"])
             ),
-            thermal_lensing=bool(th.get("thermal_lensing", False)),
+            thermal_lensing=_bool(th.get("thermal_lensing", False), "thermal.thermal_lensing"),
             sound_speed_slopes={
                 str(k): float(v) for k, v in (th.get("sound_speed_slopes") or {}).items()
             },
         )
+        if thermal.heating_time < 0.0 or thermal.cooling_time < 0.0:
+            raise ValueError("thermal.heating_time and thermal.cooling_time must be >= 0")
         if not 0.0 <= thermal.duty_cycle <= 1.0:
             raise ValueError("thermal.duty_cycle must be between 0 and 1")
         if thermal.pulse_period is not None and thermal.pulse_period <= 0.0:
@@ -256,6 +265,21 @@ def _pair(value: Any, name: str) -> tuple[float, float]:
         return (float(a), float(b))
     except (TypeError, ValueError):
         raise ValueError(f"{name} must be a pair of numbers, got {value!r}") from None
+
+
+def _regions(value: Any) -> list[Mapping[str, Any]]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(r, Mapping) for r in value):
+        raise ValueError("medium.regions must be a list of mappings")
+    return value
+
+
+def _bool(value: Any, name: str) -> bool:
+    """A YAML boolean; strings such as "false" are refused rather than read as True."""
+    if isinstance(value, bool):
+        return value
+    raise ValueError(f"{name} must be true or false, got {value!r}")
 
 
 def _floatify(d: dict[str, Any]) -> dict[str, Any]:

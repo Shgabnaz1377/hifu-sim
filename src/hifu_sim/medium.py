@@ -177,6 +177,8 @@ class Region:
         kind = str(data.pop("kind", data.pop("shape", "")))
         if kind not in ("layer", "rectangle", "circle"):
             raise ValueError(f"region kind must be layer, rectangle or circle, got {kind!r}")
+        if "material" not in data:
+            raise ValueError(f"region of kind {kind!r} needs a material")
         material = str(data.pop("material"))
         kwargs: dict[str, object] = {}
         for key in ("x_min", "x_max", "y_min", "y_max", "radius"):

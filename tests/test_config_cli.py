@@ -319,3 +319,30 @@ def test_cli_reports_bad_yaml(tmp_path, capsys):
     bad.write_text("grid: [unclosed\n", encoding="utf-8")
     assert main(["run", str(bad), "-o", str(tmp_path / "out"), "-q", "--no-plots"]) == 2
     assert "error:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("section", "values", "message"),
+    [
+        ("thermal", {"enabled": "no"}, "true or false"),
+        ("simulation", {"nonlinear": "false"}, "true or false"),
+        ("thermal", {"feedback_interval": 0.5, "thermal_lensing": "yes"}, "true or false"),
+        ("simulation", {"record_cycles": 0}, "record_cycles"),
+        ("simulation", {"harmonics": 0}, "harmonics"),
+        ("thermal", {"heating_time": -1.0}, "heating_time"),
+        ("thermal", {"cooling_time": -1.0}, "cooling_time"),
+        ("medium", {"regions": {"kind": "layer"}}, "list of mappings"),
+        ("medium", {"regions": [{"kind": "layer", "x_min": 0.01}]}, "needs a material"),
+    ],
+)
+def test_config_values_checked(section, values, message):
+    d = json.loads(json.dumps(TINY))
+    d.setdefault(section, {}).update(values)
+    with pytest.raises(ValueError, match=message):
+        RunConfig.from_dict(d)
+
+
+def test_null_amplitude_with_power_is_accepted():
+    d = json.loads(json.dumps(TINY))
+    d["source"].update(amplitude=None, power=10.0)
+    assert RunConfig.from_dict(d).source.power == 10.0
