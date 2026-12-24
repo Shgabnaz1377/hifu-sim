@@ -310,7 +310,7 @@ a 40 mm aperture (F-number 1, 16 rings).
 | `bone_inclusion.yaml` (A = 0.6 MPa) | 2.34 MPa | −3.55 mm axial, +0.45 mm lateral | 9.9 × 1.7 mm | 63.1 °C (at the bone) | 10900 min | 4.1 s |
 | `tissue_scan.yaml` (A = 0.7 MPa, 5 points × 2 s) | 3.44 MPa at every point | scanned ±3 mm laterally | – | 62.6 °C | 32800 min | 12 s |
 | `bowl_water.yaml` (A = 0.1 MPa, 4.5 W) | 2.26 MPa (gain 22.6, O'Neil 22.7) | −0.85 mm axial | 13.3 × 2.1 mm | – | – | 2.1 s |
-| `bowl_tissue.yaml` (A = 0.15 MPa, 10 W) | 3.18 MPa | −1.55 mm axial | 12.7 × 2.1 mm | 61.2 °C | 3740 min | 1.6 s |
+| `bowl_tissue.yaml` (A = 0.15 MPa, 10 W) | 3.18 MPa | −1.55 mm axial | 12.7 × 2.1 mm | 61.2 °C | 3736 min | 1.6 s |
 | `bowl_nonlinear.yaml` (A = 0.3 MPa, 40 W, Δx = 0.05 mm) | 6.72 MPa at f0; p+ 8.49, p− −5.80 MPa | −0.87 mm axial | 13.3 × 2.1 mm | – | – | 24 s |
 
 All runs use the default fourth-order stencil and were timed with Numba on a 4-core cloud
