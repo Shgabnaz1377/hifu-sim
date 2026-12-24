@@ -250,9 +250,10 @@ class ArcTransducer:
             ratio = y / ((j + 0.5) * grid.spacing_y)
             w_sum = np.zeros(cells.size)
             np.add.at(w_sum, inverse, ratio)
-            weights = w_sum * seg / grid.dx
+            per_cell = w_sum
         else:
-            weights = counts * seg / grid.dx
+            per_cell = counts.astype(np.float64)
+        weights = per_cell * (seg / grid.dx)
 
         # element id of each cell: majority element of its samples (use mean angle)
         theta_sum = np.zeros(cells.size)
