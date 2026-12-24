@@ -628,6 +628,14 @@ class Simulation:
             if progress is not None and (n % 200 == 0 or n == n_total - 1):
                 progress(n + 1, n_total)
         elapsed = time.perf_counter() - start
+        if not (np.all(np.isfinite(pmax)) and np.all(np.isfinite(pmin))):
+            raise RuntimeError("the pressure field became non-finite; the run is unstable")
+        nl = self.coefficients.nl
+        if nl is not None and float(np.max(nl * pmax)) >= 1.0:
+            raise RuntimeError(
+                "the pressure reached rho c^2 / (2 beta), where the nonlinear model breaks "
+                "down (the local sound speed would turn negative); lower the amplitude"
+            )
 
         complex_amp = (acc_re + 1j * acc_im) * (2.0 / n_record)
         harmonic_amps = np.abs(complex_amp)
