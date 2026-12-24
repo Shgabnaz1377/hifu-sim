@@ -100,6 +100,15 @@ def test_lesion_metrics_axisymmetric_is_a_volume():
     assert m["lesion_volume_m3"] == pytest.approx(math.pi * (3e-4) ** 2 * 1e-3)
 
 
+def test_lesion_metrics_axisymmetric_ring_reports_outer_diameter():
+    grid = Grid(50, 40, 1e-4, axisymmetric=True)
+    dose = np.zeros(grid.shape)
+    dose[10:20, 5:8] = 500.0  # ring between r = 0.5 and 0.8 mm
+    m = lesion_metrics(grid, dose)
+    assert m["lesion_width_m"] == pytest.approx(1.6e-3)
+    assert m["lesion_volume_m3"] == pytest.approx(math.pi * (8e-4**2 - 5e-4**2) * 1e-3)
+
+
 def test_no_lesion():
     m = lesion_metrics(Grid(10, 10, 1e-4), np.full((10, 10), 239.0))
     assert m == {"lesion_length_m": 0.0, "lesion_width_m": 0.0, "lesion_area_m2": 0.0}

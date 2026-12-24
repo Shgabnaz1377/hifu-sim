@@ -217,6 +217,18 @@ def test_bowl_rasterisation_weights():
     assert set(np.unique(src.element_ids)) == set(range(5))
 
 
+@pytest.mark.parametrize("spacing", [2e-4, 5e-4, 1e-3])
+@pytest.mark.parametrize("aperture", [20.0, 60.0])
+def test_bowl_rasterisation_covers_the_true_surface_area(spacing, aperture):
+    """The cells' rings add up to the cap area 2 pi R h, however coarse the grid."""
+    grid = Grid.from_size(0.04, 0.02, spacing, axisymmetric=True)
+    tr = BowlTransducer(F0, radius=RADIUS, aperture_deg=aperture, focus=FOCUS)
+    src = tr.to_source(grid, C0)
+    _, j = np.unravel_index(src.indices, grid.shape)
+    area = np.sum(src.weights * grid.dx * 2.0 * math.pi * grid.y[j])
+    assert area == pytest.approx(tr.surface_area, rel=1e-5)
+
+
 def test_geometry_mismatch_rejected():
     planar = Grid(100, 100, DX)
     axi = Grid(100, 100, DX, axisymmetric=True)

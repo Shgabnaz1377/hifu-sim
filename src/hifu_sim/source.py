@@ -213,7 +213,10 @@ class ArcTransducer:
         The arc is sampled at the midpoints of pieces at most ``dx / 8`` long and each
         sample is assigned to the cell containing it. A cell's weight is the arc length
         it contains divided by ``dx``, so the total source strength per unit arc length
-        is independent of how the staircase falls on the grid.
+        is independent of how the staircase falls on the grid. On an axisymmetric grid
+        each sample also counts ``y / y_c`` (its radius over the cell centre's), because
+        it stands for a ring of area ``2 pi y ds`` while the cell is a ring of volume
+        ``2 pi y_c dx dy``; the cells then add up to the bowl's true surface area.
 
         With ``subcell=True`` each cell also gets a small extra delay, the mean distance
         along the inward normal from its arc samples to the cell centre divided by
@@ -241,7 +244,15 @@ class ArcTransducer:
             raise ValueError("transducer arc extends outside the computational grid")
         flat = np.ravel_multi_index((i, j), grid.shape)
         cells, inverse, counts = np.unique(flat, return_inverse=True, return_counts=True)
-        weights = counts * seg / grid.dx
+        if grid.axisymmetric:
+            # a sample stands for a ring of area 2 pi y seg, the cell for a volume
+            # 2 pi y_c dx dr: weight by y / y_c so a ring near the axis is not overcounted
+            ratio = y / ((j + 0.5) * grid.spacing_y)
+            w_sum = np.zeros(cells.size)
+            np.add.at(w_sum, inverse, ratio)
+            weights = w_sum * seg / grid.dx
+        else:
+            weights = counts * seg / grid.dx
 
         # element id of each cell: majority element of its samples (use mean angle)
         theta_sum = np.zeros(cells.size)
