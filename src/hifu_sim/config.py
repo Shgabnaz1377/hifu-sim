@@ -506,8 +506,8 @@ def run_thermal_feedback(
         setup.grid, setup.medium, th.initial_temperature, backend=setup.simulation.backend
     )
     # the steps of an uninterrupted run, shared out over the parts
-    n_steps = int(np.ceil(th.heating_time / bio.stable_dt() - 1e-9))
-    dt = th.heating_time / n_steps if n_steps else bio.stable_dt()
+    n_steps = int(np.ceil(th.heating_time / bio.default_dt() - 1e-9))
+    dt = th.heating_time / n_steps if n_steps else bio.default_dt()
     n_parts = max(1, min(n_steps, round(th.heating_time / th.feedback_interval)))
     bounds = np.linspace(0, n_steps, n_parts + 1).round().astype(int)
     probe = np.unravel_index(int(np.argmax(heat_source)), heat_source.shape)

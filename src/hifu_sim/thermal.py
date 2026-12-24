@@ -26,6 +26,10 @@ from .medium import Medium
 #: Specific heat of blood [J/(kg K)].
 BLOOD_SPECIFIC_HEAT = 3617.0
 
+#: Time step [s] when neither conduction nor perfusion limits it; it keeps the CEM43
+#: sum accurate while the temperature rises.
+UNLIMITED_DT = 0.01
+
 #: Commonly used lethal-dose threshold for soft tissue [min].
 CEM43_THRESHOLD = 240.0
 
@@ -83,6 +87,15 @@ def pulse_on_time(t: float, duty_cycle: float, pulse_period: float | None) -> fl
     return n * duty_cycle * pulse_period + min(rem, duty_cycle * pulse_period)
 
 
+def _harmonic_mean(a: FloatArray, b: FloatArray) -> FloatArray:
+    """``2 a b / (a + b)``, zero where both are zero (an insulating face)."""
+    total = a + b
+    out: FloatArray = np.divide(
+        2.0 * a * b, total, out=np.zeros_like(total), where=total > 0.0
+    )
+    return out
+
+
 class BioheatSolver:
     """Explicit finite-volume solver for the Pennes equation on the acoustic grid.
 
@@ -110,8 +123,8 @@ class BioheatSolver:
         self.perf = medium.perfusion * blood_specific_heat  # W/(m^3 K)
         k = medium.thermal_conductivity
         kp = np.pad(k, 1, mode="edge")
-        self.kx = 2.0 * kp[1:, 1:-1] * kp[:-1, 1:-1] / (kp[1:, 1:-1] + kp[:-1, 1:-1])
-        self.ky = 2.0 * kp[1:-1, 1:] * kp[1:-1, :-1] / (kp[1:-1, 1:] + kp[1:-1, :-1])
+        self.kx = _harmonic_mean(kp[1:, 1:-1], kp[:-1, 1:-1])
+        self.ky = _harmonic_mean(kp[1:-1, 1:], kp[1:-1, :-1])
         if grid.axisymmetric:
             # (1/r) d(r k dT/dr)/dr: weight face fluxes by r_f, divide by r_c later
             self.ky = self.ky * grid.y_faces[None, :]
@@ -123,7 +136,16 @@ class BioheatSolver:
         dx, dy = self.grid.dx, self.grid.spacing_y
         k = self.medium.thermal_conductivity
         denom = 2.0 * k * (1.0 / dx**2 + 1.0 / dy**2) + self.perf
-        return float(safety * np.min(self.rho_c / denom))
+        limited = denom > 0.0
+        if not np.any(limited):
+            return float("inf")  # no conduction or perfusion: any step is stable
+        return float(safety * np.min(self.rho_c[limited] / denom[limited]))
+
+    def default_dt(self) -> float:
+        """Step used when none is given: :meth:`stable_dt`, or
+        :data:`UNLIMITED_DT` when nothing limits it (no conduction and no perfusion)."""
+        dt = self.stable_dt()
+        return dt if np.isfinite(dt) else UNLIMITED_DT
 
     def _rhs(
         self, temp: FloatArray, q: FloatArray, t_boundary: float,
@@ -225,7 +247,7 @@ class BioheatSolver:
             if temp.shape != self.grid.shape:
                 raise ValueError("initial temperature map has the wrong shape")
             t_boundary = self.t_arterial
-        dt = self.stable_dt() if dt is None else dt
+        dt = self.default_dt() if dt is None else dt
         if conduction and dt > self.stable_dt(safety=1.0):
             raise ValueError(f"thermal dt={dt:.3g} s exceeds the explicit stability limit")
 

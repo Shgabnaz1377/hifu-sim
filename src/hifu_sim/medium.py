@@ -221,6 +221,10 @@ class Medium:
             raise ValueError("sound speed and density must be positive everywhere")
         if np.any(self.alpha < 0):
             raise ValueError("attenuation must be non-negative")
+        if np.any(self.thermal_conductivity < 0) or np.any(self.perfusion < 0):
+            raise ValueError("thermal conductivity and perfusion must be non-negative")
+        if np.any(self.specific_heat <= 0):
+            raise ValueError("specific heat must be positive everywhere")
         if self.nonlinearity is None:
             self.nonlinearity = np.full(shape, 1.0 + 0.5 * 5.2)
         elif self.nonlinearity.shape != shape:
