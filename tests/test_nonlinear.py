@@ -136,3 +136,14 @@ def test_harmonics_argument_validated():
     sim.add_source(plane_source(grid, 1e-3, 1.0, cw_waveform(F0)))
     with pytest.raises(ValueError, match="harmonics"):
         sim.run_cw(harmonics=0)
+
+
+def test_pressure_beyond_the_model_limit_is_an_error():
+    """At p = rho c^2 / (2 beta) the nonlinear factor 1 / (1 - 2 beta p / (rho c^2)) is
+    singular; a run that gets there must not return numbers."""
+    g = Grid(200, 4, 1e-4)
+    sim = Simulation(g, Medium.uniform(g, 1500.0, 1000.0), 1e6,
+                     pml=PML(20, thickness_y=0), nonlinear=True, backend="numpy")
+    sim.add_source(plane_source(g, 0.005, 1e9, cw_waveform(1e6, 1)))
+    with pytest.raises(RuntimeError, match="breaks down"):
+        sim.run_cw(t_end=4e-5)

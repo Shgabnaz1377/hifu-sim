@@ -90,6 +90,16 @@ def _extent_mm(
     return (x[0] - dx, x[-1] + dx, y_lo, y[-1] + dy), sl
 
 
+def _display_centres_mm(result: CWResult) -> tuple[FloatArray, FloatArray]:
+    """Cell-centre coordinates [mm] matching :func:`_for_display`."""
+    sl = result.interior
+    x = result.grid.x[sl[0]] * 1e3
+    y = result.grid.y[sl[1]] * 1e3
+    if result.grid.axisymmetric:
+        y = np.concatenate([-y[::-1], y])
+    return x, y
+
+
 def _for_display(data: np.ndarray, result: CWResult) -> np.ndarray:
     """Crop the PML; for axisymmetric runs, mirror the half-plane about the axis."""
     d = data[result.interior]
@@ -192,10 +202,12 @@ def thermal_figure(result: CWResult, thermal: ThermalResult) -> Figure:
         t0 = thermal.probe_temperature[0]
         show_map(axes[0], thermal.temperature_max - t0, result, SEQ_ORANGE,
                   "max temperature rise [K]", vmin=0)
-        extent, _ = _extent_mm(result)
         dose = _for_display(thermal.cem43, result).T
         if np.max(dose) >= 240.0:
-            axes[0].contour(dose, levels=[240.0], extent=extent, colors=[TEXT], linewidths=1.2)
+            # contour places values at the given coordinates (cell centres), unlike an
+            # image extent, which spans the cell edges
+            xs, ys = _display_centres_mm(result)
+            axes[0].contour(xs, ys, dose, levels=[240.0], colors=[TEXT], linewidths=1.2)
             axes[0].text(0.02, 0.96, "contour: CEM43 = 240 min", transform=axes[0].transAxes,
                          color=TEXT, fontsize=8, va="top")
         axes[0].set_title("Peak temperature rise", loc="left")

@@ -1,5 +1,6 @@
 """CEM43 thermal dose and the Pennes bioheat solver vs closed-form solutions."""
 
+import dataclasses
 import math
 
 import numpy as np
@@ -14,7 +15,7 @@ from hifu_sim import (
     cem43_rate,
     kernels,
 )
-from hifu_sim.thermal import BLOOD_SPECIFIC_HEAT
+from hifu_sim.thermal import BLOOD_SPECIFIC_HEAT, UNLIMITED_DT
 
 
 @pytest.mark.parametrize(
@@ -303,3 +304,38 @@ def test_continuing_a_run_reproduces_it_exactly():
     np.testing.assert_allclose(second.cem43, whole.cem43, rtol=1e-13)
     with pytest.raises(ValueError, match="dose map"):
         solver.simulate_sequence([(q, dt)], initial_dose=np.zeros((2, 2)))
+
+
+@pytest.mark.parametrize("backend", ["numpy", "auto"])
+def test_insulating_cells_heat_without_nan(backend):
+    """Zero conductivity (an insulator) used to give 0/0 face conductivities."""
+    g = Grid(10, 10, 1e-3)
+    m = Medium.uniform(g, 1500.0, 1000.0)
+    m.thermal_conductivity[:, :5] = 0.0
+    q = np.zeros(g.shape)
+    q[2, 2] = 1e6
+    r = BioheatSolver(g, m, backend=backend).simulate(q, 1.0)
+    assert np.all(np.isfinite(r.temperature_final))
+    # an insulated, unperfused cell heats at q / (rho c)
+    assert r.temperature_max[2, 2] - 37.0 == pytest.approx(1e6 / (1000.0 * 4180.0), rel=1e-12)
+
+
+def test_no_conduction_and_no_perfusion_uses_a_finite_step():
+    g = Grid(6, 6, 1e-3)
+    m = Medium.uniform(g, 1500.0, 1000.0)
+    m.thermal_conductivity[:] = 0.0
+    bio = BioheatSolver(g, m)
+    assert bio.stable_dt() == float("inf")
+    r = bio.simulate(np.full(g.shape, 4.18e6), 2.0, cooling_time=1.0)
+    assert r.dt == pytest.approx(UNLIMITED_DT)
+    np.testing.assert_allclose(r.temperature_final, 39.0, rtol=1e-12)
+
+
+def test_medium_rejects_bad_thermal_properties():
+    g = Grid(6, 6, 1e-3)
+    m = Medium.uniform(g, 1500.0, 1000.0)
+    for name, value in (("thermal_conductivity", -1.0), ("perfusion", -1.0),
+                        ("specific_heat", 0.0)):
+        arrays = {name: np.full(g.shape, value)}
+        with pytest.raises(ValueError):
+            dataclasses.replace(m, **arrays)
