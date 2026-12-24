@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
+import yaml
 
 from . import __version__
 from .kernels import BACKENDS, NUMBA_AVAILABLE, numba_threads
@@ -68,7 +69,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         peaks = [m[f"scan{k}_peak_amplitude_Pa"] / 1e6 for k in range(n)]
         print(f"  scan: {n} focus positions, peak |p| {min(peaks):.3f} to {max(peaks):.3f} MPa")
     if "feedback_updates" in m:
-        print(f"  coagulation feedback: {int(m['feedback_updates'])} acoustic updates, final "
+        print(f"  acoustic feedback: {int(m['feedback_updates'])} acoustic updates, final "
               f"peak |p| {m['final_peak_amplitude_Pa'] / 1e6:.3f} MPa")
     if "sound_speed_change_max_m_s" in m:
         print(f"  thermal lensing: sound speed changed by up to "
@@ -175,7 +176,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args))
-    except (ValueError, FileNotFoundError, RuntimeError) as exc:
+    except (ValueError, OSError, RuntimeError, yaml.YAMLError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

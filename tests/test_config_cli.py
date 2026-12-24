@@ -247,7 +247,7 @@ def test_cli_reports_feedback(tmp_path, capsys):
     cfg_path = tmp_path / "fb.yaml"
     cfg_path.write_text(yaml.safe_dump(d), encoding="utf-8")
     assert main(["run", str(cfg_path), "-o", str(tmp_path / "out"), "-q", "--no-plots"]) == 0
-    assert "coagulation feedback: 0 acoustic updates" in capsys.readouterr().out
+    assert "acoustic feedback: 0 acoustic updates" in capsys.readouterr().out
 
 
 def test_feedback_config_errors():
@@ -312,3 +312,10 @@ def test_thermal_lensing_config_errors():
         _hot(feedback_interval=0.5, thermal_lensing=True, sound_speed_slopes={"liver": 1.0})
     cfg = _hot(feedback_interval=0.5, thermal_lensing=True, sound_speed_slopes={"fat": -2})
     assert cfg.thermal.sound_speed_slopes == {"fat": -2.0}
+
+
+def test_cli_reports_bad_yaml(tmp_path, capsys):
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("grid: [unclosed\n", encoding="utf-8")
+    assert main(["run", str(bad), "-o", str(tmp_path / "out"), "-q", "--no-plots"]) == 2
+    assert "error:" in capsys.readouterr().err

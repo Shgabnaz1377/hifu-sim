@@ -202,9 +202,8 @@ def lesion_metrics(
     ii, jj = np.nonzero(mask)
     length = float((ii.max() - ii.min() + 1) * grid.dx)
     if grid.axisymmetric:
-        width = float(2 * (jj.max() + 1) * grid.spacing_y) if jj.min() == 0 else float(
-            2 * (jj.max() - jj.min() + 1) * grid.spacing_y
-        )
+        # full diameter across the axis, also for a ring-shaped lesion off the axis
+        width = float(2 * (jj.max() + 1) * grid.spacing_y)
     else:
         width = float((jj.max() - jj.min() + 1) * grid.spacing_y)
     size = float(np.sum(grid.cell_volumes()[mask]))
